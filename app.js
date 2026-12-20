@@ -1268,13 +1268,13 @@ hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
   b.addEventListener('click', () => { set(!document.body.classList.contains('inbOff')); if (S.mode === 'month' || !S.mode) render(); }); }
 
 
-}
 
 // ───────── 從舊版搬資料、登出 ─────────
 document.addEventListener('click', e => {
   if (e.target.id === 'mvGo') {
     let arr;
-    try { arr = JSON.parse($('mvIn').value.trim()); } catch { toast('貼上的內容看不懂，請再複製一次'); return; }
+    const raw = document.getElementById('mvIn').value.trim();
+    try { arr = JSON.parse(raw); } catch (err) { console.error('import', err, raw.slice(0, 80)); toast('貼上的內容看不懂：' + err.message); return; }
     if (!Array.isArray(arr)) arr = arr?.items || [];
     let n = 0;
     for (const x of arr) {
@@ -1292,3 +1292,4 @@ document.addEventListener('click', e => {
     AUTH.token = null; ls.set('g.tok', null); ls.set('g.everIn', false); G.mcp = null; setSync('login'); renderG(); toast('已登出 Google');
   }
 });
+}
