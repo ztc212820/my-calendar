@@ -1,0 +1,1294 @@
+{
+// ───────── 小工具 ─────────
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const parseYmd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const shift = (s, n) => { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); };
+const shiftMonth = (s, n) => { const d = parseYmd(s); return ymd(new Date(d.getFullYear(), d.getMonth() + n, 1)); };
+const WK = '日一二三四五六';
+const short = s => { const d = parseYmd(s); return `${d.getMonth() + 1}/${d.getDate()}（${WK[d.getDay()]}）`; };
+const toMin = t => t ? (+t.slice(0, 2)) * 60 + (+t.slice(3, 5)) : null;
+const fromMin = m => pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const todayStr = () => ymd(new Date());
+const okColor = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : '#0b5d63';
+const narrow = () => matchMedia('(max-width:899px)').matches;
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+
+// ───────── 資料模型 ─────────
+// 每筆一個文件。kind：task（待辦）、event（行程）、project（專案／清單）。
+// task/event：{title, notes, projectId, date:'YYYY-MM-DD'|null, start:'HH:MM'|null, end, done, doneAt,
+//   source:'quick'|'manual'|'google'|'project', ext:{googleId,…}, createdAt, updatedAt}
+// project：{name, color, order, source:'local'|'google', ext:{googleListId}}
+// 之後接專案管理系統或其他行事曆，就是多幾個 source 不同的專案。
+const PALETTE = ['#1f7a78', '#d9776a', '#3d8b5a', '#4a8fcf', '#a35bc2', '#e07b39', '#5a6fd6', '#c2557a'];
+const DEFAULT_PROJECTS = [{ id: 'p-todo', kind: 'project', name: '要做的事情', color: '#1f7a78', order: 0, source: 'local' }];
+
+const S = {
+  items: new Map(ls.get('cal.items', []).map(x => [x.id, x])),
+  view: todayStr(), mode: 'month', tab: 'cal', base: null, extra: 1,
+  hidden: new Set(ls.get('cal.hiddenP', [])),
+  closed: new Set(ls.get('cal.closedP', [])),
+  defProj: ls.get('cal.defP', 'p-todo'),
+  col: null, sync: 'starting', dragging: false
+};
+
+const projects = () => {
+  const byId = new Map(DEFAULT_PROJECTS.map(p => [p.id, p]));
+  for (const x of S.items.values()) if (x.kind === 'project' && !x.deleted) byId.set(x.id, x);
+  return [...byId.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+};
+const projOf = id => projects().find(p => p.id === id) || projects()[0];
+const tasks = () => [...S.items.values()].filter(x => (x.kind === 'task' || x.kind === 'event') && !S.hidden.has(projOf(x.projectId).id));
+const kidsOf = id => [...S.items.values()].filter(x => x.parentId === id && (x.kind === 'task' || x.kind === 'event'));
+const parentOf = it => it.parentId ? S.items.get(it.parentId) : null;
+
+// ───────── 登入 Google（不經過 Claude）─────────
+// CLIENT_ID 是這個 App 在 Google Cloud「my-calendar」專案的身分，不是密碼，可以公開。
+const CLIENT_ID = window.CAL_CONFIG?.clientId || '';
+const SCOPES = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.appdata';
+const AUTH = { token: ls.get('g.tok', null), exp: ls.get('g.exp', 0) };
+const authOk = () => !!AUTH.token && Date.now() < AUTH.exp;
+function authFromHash() {
+  if (!location.hash || !/access_token=|error=/.test(location.hash)) return;
+  const p = new URLSearchParams(location.hash.slice(1));
+  const st = sessionStorage.getItem('g.state');
+  history.replaceState(null, '', location.pathname + location.search);
+  if (p.get('state') !== st) return;
+  sessionStorage.removeItem('g.state');
+  if (p.get('access_token')) {
+    AUTH.token = p.get('access_token'); AUTH.exp = Date.now() + (Math.max(60, +p.get('expires_in') || 3600) - 120) * 1000;
+    ls.set('g.tok', AUTH.token); ls.set('g.exp', AUTH.exp); ls.set('g.everIn', true);
+  } else if (p.get('error')) ls.set('g.silentFail', Date.now());
+}
+function signIn(silent) {
+  if (!CLIENT_ID) { toast('還沒設定 Google 登入'); return; }
+  saveLocal();
+  const st = uid(); sessionStorage.setItem('g.state', st);
+  const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: location.origin + location.pathname, response_type: 'token', scope: SCOPES, state: st, include_granted_scopes: 'true' });
+  if (silent) q.set('prompt', 'none');
+  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
+}
+function needSignIn() {
+  AUTH.token = null; ls.set('g.tok', null);
+  // 之前登入過、最近一分鐘沒有安靜登入失敗過 → 自動安靜重新登入（通常一秒內回來）
+  if (ls.get('g.everIn', false) && Date.now() - ls.get('g.silentFail', 0) > 60000) { signIn(true); return; }
+  setSync('login');
+}
+class GErr extends Error { constructor(m, status) { super(m); this.status = status; this.code = status === 404 || status === 410 ? 'tool_error' : 'http_' + status; } }
+async function gapi(url, opt = {}) {
+  if (!authOk()) { needSignIn(); throw new GErr('not_signed_in', 401); }
+  const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + AUTH.token, ...(opt.body && typeof opt.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers || {}) } });
+  if (r.status === 401) { needSignIn(); throw new GErr('not_signed_in', 401); }
+  if (!r.ok) { let m = r.status + ''; try { m = (await r.json())?.error?.message || m; } catch {} throw new GErr(m, r.status); }
+  if (r.status === 204) return null;
+  const t = await r.text(); return t ? JSON.parse(t) : null;
+}
+
+// ───────── 同步：資料存在你自己的 Google 雲端硬碟（App 專用的隱藏資料夾），本機先存一份 ─────────
+// 只存 App 自己的事項和專案；從 Google 日曆讀來的行程每台裝置各自讀，不重複存。
+const DRV = 'https://www.googleapis.com/drive/v3/files', UPL = 'https://www.googleapis.com/upload/drive/v3/files', FILE = 'calendar-data.json';
+const D = { fileId: ls.get('d.file', null), busy: false, again: false, last: 0 };
+S.tomb = new Map(ls.get('cal.tomb', []));
+const inDrive = x => !(x.source === 'gcal' && x.kind !== 'project');
+function saveLocal() { ls.set('cal.items', [...S.items.values()]); ls.set('cal.tomb', [...S.tomb]); }
+let slT;
+const saveLocalSoon = () => { clearTimeout(slT); slT = setTimeout(saveLocal, 300); };
+let dT;
+function driveSoon() { clearTimeout(dT); dT = setTimeout(driveSync, 1500); }
+const G_FIELDS = ['title', 'date', 'endDate', 'start', 'end', 'done', 'notes', 'projectId', 'parentId'];
+const gPushable = x => (x.kind === 'task' || x.kind === 'event') && x.source !== 'google';
+function put(item, quiet, fromG) {
+  const prev = S.items.get(item.id);
+  if (!fromG && gPushable(item) && (!prev || G_FIELDS.some(f => (prev[f] ?? null) !== (item[f] ?? null)))) { item.gNeed = true; gSoon(); }
+  item.updatedAt = Date.now();
+  S.items.set(item.id, item); S.tomb.delete(item.id);
+  if (inDrive(item)) { S.dirty = true; driveSoon(); }
+  if (!quiet) { saveLocal(); render(); }
+  setSync();
+}
+function del(id, fromG) {
+  const old = S.items.get(id);
+  if (!fromG && old?.ext?.gcalId) { const q = ls.get('cal.gDel', []); q.push({ id: old.ext.gcalId, cal: old.ext.gcalCal || null }); ls.set('cal.gDel', q); gSoon(); }
+  S.items.delete(id);
+  if (old && inDrive(old)) { S.tomb.set(id, Date.now()); S.dirty = true; driveSoon(); }
+  saveLocal(); render(); setSync();
+}
+async function driveSync() {
+  if (!authOk()) return;
+  if (D.busy) { D.again = true; return; }
+  D.busy = true; D.again = false; setSync('connecting');
+  try {
+    if (!D.fileId) {
+      const r = await gapi(`${DRV}?spaces=appDataFolder&fields=files(id)&q=${encodeURIComponent(`name='${FILE}'`)}`);
+      D.fileId = r?.files?.[0]?.id || null; ls.set('d.file', D.fileId);
+    }
+    let remote = { items: {}, tomb: {} };
+    if (D.fileId) {
+      try { remote = (await gapi(`${DRV}/${D.fileId}?alt=media`)) || remote; }
+      catch (e) { if (e.status !== 404) throw e; D.fileId = null; ls.set('d.file', null); }
+    }
+    const ri = remote.items || {}, rt = remote.tomb || {};
+    // 合併：同一筆取最後修改的；刪除紀錄比修改新就刪掉
+    const tomb = new Map(Object.entries(rt));
+    for (const [id, t] of S.tomb) tomb.set(id, Math.max(t, tomb.get(id) || 0));
+    const cut = Date.now() - 90 * 864e5;
+    for (const [id, t] of tomb) if (t < cut) tomb.delete(id);
+    const merged = new Map();
+    for (const x of S.items.values()) if (!inDrive(x)) merged.set(x.id, x);
+    const ids = new Set([...Object.keys(ri), ...[...S.items.values()].filter(inDrive).map(x => x.id)]);
+    let changedHere = false, changedThere = false;
+    for (const id of ids) {
+      const a = S.items.get(id), b = ri[id];
+      const pick = !a ? { ...b, gNeed: false } : !b ? a : (b.updatedAt || 0) > (a.updatedAt || 0) ? { ...b, gNeed: false } : a;
+      if ((tomb.get(id) || 0) >= (pick.updatedAt || 0)) { if (a) changedHere = true; if (b) changedThere = true; continue; }
+      merged.set(id, pick);
+      if (pick !== a) changedHere = true;
+      if (!b || (b.updatedAt || 0) !== (pick.updatedAt || 0)) changedThere = true;
+    }
+    if (tomb.size !== Object.keys(rt).length) changedThere = true;
+    if (changedHere) { S.items = merged; }
+    S.tomb = tomb; saveLocal();
+    if (changedThere || !D.fileId) {
+      const out = { v: 1, at: Date.now(), items: {}, tomb: Object.fromEntries(tomb) };
+      for (const x of S.items.values()) if (inDrive(x)) { const { gNeed, ...rest } = x; out.items[x.id] = rest; }
+      const body = JSON.stringify(out);
+      if (D.fileId) await gapi(`${UPL}/${D.fileId}?uploadType=media`, { method: 'PATCH', body });
+      else {
+        const bd = 'b' + uid(), meta = JSON.stringify({ name: FILE, parents: ['appDataFolder'] });
+        const r = await gapi(`${UPL}?uploadType=multipart&fields=id`, { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + bd },
+          body: `--${bd}\r\nContent-Type: application/json\r\n\r\n${meta}\r\n--${bd}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${bd}--` });
+        D.fileId = r?.id || null; ls.set('d.file', D.fileId);
+      }
+    }
+    S.dirty = false; D.last = Date.now(); S.sync = 'cloud';
+    if (changedHere) render();
+  } catch (e) {
+    console.warn('同步失敗', e);
+    if (e.status !== 401) S.sync = 'err';
+  } finally {
+    D.busy = false; setSync();
+    if (D.again || S.dirty) driveSoon();
+  }
+}
+function setSync(m) {
+  if (m) S.sync = m;
+  const t = { starting: '準備中', connecting: '同步中', local: '只存在這台裝置', login: '按這裡登入 Google', err: '同步出問題，稍後重試', cloud: S.dirty ? '同步中' : '已同步' }[S.sync] || '';
+  const el = $('sync');
+  el.textContent = t;
+  el.className = 'st ' + (S.sync === 'cloud' && !S.dirty ? 'ok' : /err|local|login/.test(S.sync) ? 'warn' : '');
+  el.style.cursor = S.sync === 'login' ? 'pointer' : '';
+}
+$('sync').addEventListener('click', () => { if (S.sync === 'login' || S.sync === 'err') authOk() ? driveSync() : signIn(false); });
+async function initCloud() {
+  authFromHash();
+  if (!authOk()) { if (ls.get('g.everIn', false)) needSignIn(); else { setSync('login'); showWelcome(); } return; }
+  await driveSync();
+  addEventListener('online', driveSync);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - D.last > 30000) driveSync(); });
+  setInterval(() => { if (document.visibilityState === 'visible') driveSync(); }, 2 * 60000);
+}
+function showWelcome() {
+  if ($('welcome')) return;
+  const d = document.createElement('div');
+  d.id = 'welcome'; d.className = 'sheet';
+  d.innerHTML = `<div role="dialog" aria-modal="true"><h3 class="serif">我的行事曆</h3>
+    <p class="note">用你的 Google 帳號登入，就會讀寫你的 Google 日曆。待辦和專案會存在你自己的 Google 雲端硬碟（App 專用的隱藏位置），手機和電腦自動同步。</p>
+    <div class="acts"><button class="btn pri" id="wIn">用 Google 登入</button><button class="btn" id="wLater">先不要</button></div></div>`;
+  document.body.append(d);
+  $('wIn').onclick = () => signIn(false);
+  $('wLater').onclick = () => d.remove();
+}
+
+// ───────── 畫面元件 ─────────
+const byTime = (a, b) => (a.done - b.done) || (toMin(a.start) ?? -1) - (toMin(b.start) ?? -1) || (a.createdAt || 0) - (b.createdAt || 0);
+function card(it, opts = {}) {
+  const p = projOf(it.projectId);
+  const meta = [];
+  if (it.start) meta.push(`<span class="num">${esc(it.start)}${it.end ? '–' + esc(it.end) : ''}</span>`);
+  if (opts.showDate && it.date) meta.push(`<span class="num">${esc(short(it.date))}</span>`);
+  if (opts.showProj !== false) meta.push(`<span>${esc(p.name)}</span>`);
+  const ks = kidsOf(it.id);
+  if (ks.length) meta.push(`<span class="num">子工作 ${ks.filter(k => k.done).length}/${ks.length}</span>`);
+  if (opts.showParent !== false && parentOf(it) && !opts.inKids) meta.unshift(`<span>${esc(parentOf(it).title)} ›</span>`);
+  if (it.notes && !/^「.+」的子工作$/.test(it.notes)) meta.push('<span>有備註</span>');
+  const nest = opts.nest && it.kind !== 'event' ? ` data-drop="k" data-k="${esc(it.id)}"` : '';
+  return `<div class="card drag${it.done ? ' done' : ''}"${nest} data-id="${esc(it.id)}" style="--c:${okColor(p.color)}">
+    ${it.kind === 'event' ? '<span class="ev"></span>' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
+    <div class="b"><div class="t">${esc(it.title)}</div>${meta.length ? `<div class="m">${meta.join('')}</div>` : ''}</div></div>`;
+}
+function line(it, o = {}) {
+  const p = projOf(it.projectId);
+  const ev = it.kind === 'event';
+  return `<div class="it drag${ev ? ' event' : ''}${it.done ? ' done' : ''}${o.span ? ' span' : ''}${it.start && !o.span ? ' timed' : ''}${o.l ? ' cl' : ''}${o.r ? ' cr' : ''}" data-id="${esc(it.id)}" style="${o.style || ''}--c:${okColor(p.color)}" title="${esc((parentOf(it) ? parentOf(it).title + ' › ' : '') + it.title + (it.start ? '  ' + it.start + (it.end ? '–' + it.end : '') : '') + '　' + p.name)}">
+    ${ev ? '' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
+    ${it.start ? `<span class="tm">${esc(it.start)}</span>` : ''}<span class="t">${parentOf(it) ? `<span class="par">${esc(parentOf(it).title)} ›</span> ` : ''}${esc(it.title)}</span></div>`;
+}
+
+function render() {
+  if (S.dragging) return;
+  const b = document.body;
+  b.dataset.tab = S.tab; b.dataset.mode = S.mode;
+  $('tabCal').setAttribute('aria-selected', S.tab === 'cal');
+  $('tabInbox').setAttribute('aria-selected', S.tab === 'inbox');
+  $('mMonth').setAttribute('aria-selected', S.mode === 'month');
+  $('mDay').setAttribute('aria-selected', S.mode === 'day');
+  $('monthView').hidden = S.mode !== 'month';
+  $('dayView').hidden = S.mode !== 'day';
+  const all = tasks();
+  renderInbox(all);
+  if (S.mode === 'month') renderMonth(all); else renderDay(all);
+}
+
+function renderInbox(all) {
+  const undated = all.filter(x => !x.date && !x.done);
+  $('inboxCount').textContent = undated.length || '';
+  const def = projOf(S.defProj).id;
+  $('projList').innerHTML = projects().filter(p => !S.hidden.has(p.id)).map(p => {
+    const inP = all.filter(x => projOf(x.projectId).id === p.id && !x.done);
+    const ids = new Set(inP.map(x => x.id));
+    const kidsU = id => inP.filter(x => x.parentId === id && !x.date).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const tops = inP.filter(x => !x.parentId || !ids.has(x.parentId)).filter(x => !x.date || kidsU(x.id).length)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const n = inP.filter(x => !x.date).length;
+    const body = tops.map(x => {
+      const ks = kidsU(x.id);
+      return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true })).join('')}</div>` : '');
+    }).join('');
+    return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
+      <h4 data-tog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i>${esc(p.name)}<span class="n num">${n || ''}</span></h4>
+      <div class="zone" data-drop="p" data-p="${esc(p.id)}">${body || '<div class="empty">沒有待辦</div>'}</div></div>`;
+  }).join('');
+  $('strip').innerHTML = undated.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(x => card(x)).join('');
+  $('stripWrap').hidden = !undated.length;
+}
+
+function setTitleMonth(ds) {
+  const v = parseYmd(ds);
+  $('hTitle').innerHTML = `${v.getMonth() + 1}月<small>${v.getFullYear()}</small>`;
+}
+function renderMonth(all) {
+  if (!S.base) S.base = S.view.slice(0, 8) + '01';
+  const mob = narrow();
+  const v = parseYmd(mob ? S.view.slice(0, 8) + '01' : S.base), y = v.getFullYear(), mo = v.getMonth();
+  const endD = new Date(y, mo + 1 + (mob ? 0 : S.extra), 0);
+  setTitleMonth(S.view);
+  const td = todayStr();
+  const byDate = new Map();
+  for (const x of all) if (x.date) {
+    let d = x.date;
+    for (let i = 0; i < 62; i++) { if (!byDate.has(d)) byDate.set(d, []); byDate.get(d).push(x); if (!x.endDate || d >= x.endDate) break; d = shift(d, 1); }
+  }
+  for (const l of byDate.values()) l.sort(byTime);
+  {
+    $('wkHead').innerHTML = [...WK].map((w, i) => `<div class="${i === 0 || i === 6 ? 'we' : ''}">週${w}</div>`).join('');
+    const first = new Date(y, mo, 1);
+    const start = new Date(y, mo, 1 - first.getDay());
+    const weeks = Math.ceil((Math.round((endD - start) / 864e5) + 1) / 7);
+    let h = '';
+    const multi = all.filter(x => x.date && x.endDate && x.endDate > x.date);
+    for (let w = 0; w < weeks; w++) {
+      const days = [...Array(7)].map((_, k) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + w * 7 + k));
+      const ws = ymd(days[0]), we = ymd(days[6]);
+      // 跨天事項：切成這一週的片段，排進不重疊的列
+      const segs = multi.filter(x => x.date <= we && x.endDate >= ws).map(x => {
+        const a = x.date < ws ? ws : x.date, b = x.endDate > we ? we : x.endDate;
+        const c0 = Math.round((parseYmd(a) - days[0]) / 864e5), c1 = Math.round((parseYmd(b) - days[0]) / 864e5);
+        return { x, c0, c1, l: x.date < ws, r: x.endDate > we };
+      }).sort((p, q) => p.c0 - q.c0 || (q.c1 - q.c0) - (p.c1 - p.c0));
+      const lanes = [];
+      for (const g of segs) { let i = lanes.findIndex(end => end < g.c0); if (i < 0) { i = lanes.length; lanes.push(-1); } lanes[i] = g.c1; g.lane = i; }
+      let cells = '', heads = '', lists = '';
+      days.forEach((d, k) => {
+        const ds = ymd(d);
+        const cls = ['cell', d.getMonth() % 2 && 'alt', ds === td && 'today', (d.getDay() === 0 || d.getDay() === 6) && 'we', mob && d.getMonth() !== mo && 'out', mob && ds === S.sel && 'pick'].filter(Boolean).join(' ');
+        cells += `<div class="${cls}" data-col="${k}" style="grid-column:${k + 1};grid-row:1/-1"></div>`;
+        const o = mob && d.getMonth() !== mo ? ' o' : '';
+        heads += `<div class="dn${o}${ds === td ? ' td' : ''}${d.getDate() === 1 ? ' m1' : ''}" data-goday="${ds}" style="grid-column:${k + 1};grid-row:1">${d.getDate() === 1 ? `<span class="ml">${d.getMonth() + 1}月</span>` : ''}<span class="num">${d.getDate()}</span></div>`;
+        const list = (byDate.get(ds) || []).filter(x => !(x.endDate && x.endDate > x.date));
+        lists += `<div class="dl${o}" style="grid-column:${k + 1};grid-row:${lanes.length + 2}">${list.map(line).join('')}</div>`;
+      });
+      const bars = segs.map(g => line(g.x, { span: true, l: g.l, r: g.r, style: `grid-column:${g.c0 + 1}/${g.c1 + 2};grid-row:${g.lane + 2};` })).join('');
+      h += `<div class="week" data-drop="w" data-ws="${ws}" style="grid-template-rows:auto ${'auto '.repeat(lanes.length)}1fr">${cells}${heads}${bars}${lists}</div>`;
+    }
+    $('grid').innerHTML = h; $('mlist').innerHTML = '';
+  }
+  if (mob) {
+    // 手機：月曆格子下面列出點選那天的全部事項
+    if (!S.sel || S.sel.slice(0, 7) !== S.view.slice(0, 7)) S.sel = td.slice(0, 7) === S.view.slice(0, 7) ? td : S.view.slice(0, 8) + '01';
+    let h = '';
+    {
+      const d = parseYmd(S.sel), ds = S.sel, list = byDate.get(ds) || [], i = d.getDate();
+      h += `<div class="mweek">${d.getMonth() + 1}月${i}日 週${WK[d.getDay()]}・${list.length ? list.length + ' 項' : '沒有事項'}</div>`;
+      const cls = ['mrow', ds === td && 'today', ds < td && 'past', (d.getDay() === 0 || d.getDay() === 6) && 'we'].filter(Boolean).join(' ');
+      h += `<div class="${cls}" data-drop="d" data-d="${ds}" id="row-${ds}"><div class="d" data-goday="${ds}"><b>${i}</b><small>週${WK[d.getDay()]}</small></div>
+        <div class="its">${list.length ? list.map(x => line(x)).join('') : '<span class="none">點這裡新增</span>'}</div></div>`;
+    }
+    $('mlist').innerHTML = h;
+  }
+}
+
+function renderDay(all) {
+  const v = S.view, td = todayStr(), d = parseYmd(v);
+  $('hTitle').innerHTML = `${d.getMonth() + 1}月${d.getDate()}日<small>週${WK[d.getDay()]}</small>`;
+  const day = all.filter(x => x.date && x.date <= v && (x.endDate || x.date) >= v);
+  const doneN = day.filter(x => x.done).length;
+  const rel = v === td ? '今天' : v === shift(td, 1) ? '明天' : v === shift(td, -1) ? '昨天' : '';
+  $('dTitle').textContent = rel || `${d.getFullYear()} 年`;
+  $('dSub').textContent = `共 ${day.length} 項${doneN ? `，完成 ${doneN}` : ''}`;
+  const late = v === td ? all.filter(x => x.date && x.date < td && !x.done && x.kind !== 'event').sort((a, b) => a.date < b.date ? -1 : 1) : [];
+  $('lateWrap').hidden = !late.length;
+  $('lateZone').innerHTML = late.map(x => card(x, { showDate: true })).join('');
+  const allday = day.filter(x => !x.start).sort(byTime);
+  $('allZone').innerHTML = allday.length ? allday.map(x => card(x)).join('') : '<div class="empty">沒有未排時間的事項</div>';
+  const timed = day.filter(x => x.start).sort(byTime);
+  const hs = timed.map(x => Math.floor(toMin(x.start) / 60));
+  const h0 = Math.min(6, ...hs), h1 = Math.max(23, ...hs);
+  const now = new Date(), nh = now.getHours();
+  let html = '';
+  for (let h = h0; h <= h1; h++) {
+    const list = timed.filter(x => Math.floor(toMin(x.start) / 60) === h);
+    const nowLine = v === td && h === nh ? `<div class="now" style="top:${(now.getMinutes() / 60 * 100).toFixed(1)}%"></div>` : '';
+    const past = v < td || (v === td && h < nh);
+    html += `<div class="hr${past ? ' past' : ''}"><div class="hl num">${pad(h)}:00</div><div class="slot" data-drop="h" data-h="${h}">${nowLine}${list.map(x => card(x)).join('')}</div></div>`;
+  }
+  $('tl').innerHTML = html;
+}
+
+// ───────── 快速新增（#專案 指定專案） ─────────
+const cap = $('cap');
+function parseInput(v, now) {
+  let proj = null;
+  const m = v.match(/[#＃](\S+)/);
+  if (m) {
+    const q = m[1].toLowerCase();
+    proj = projects().find(p => p.name.toLowerCase() === q) || projects().find(p => p.name.toLowerCase().startsWith(q)) || null;
+    if (proj) v = v.replace(m[0], ' ');
+  }
+  const p = parseQuick(v, now);
+  return { ...p, proj: proj || projOf(S.defProj) };
+}
+function preview() {
+  const v = cap.value.trim();
+  const pv = $('pv');
+  if (!v) { pv.innerHTML = '<span class="hint">沒寫日期就放進收件匣的「' + esc(projOf(S.defProj).name) + '」，之後再拖到日期上。</span>'; return; }
+  const p = parseInput(v);
+  pv.innerHTML = [
+    `<span class="p" style="--c:${okColor(p.proj.color)}">${esc(p.proj.name)}</span>`,
+    `<span class="num">${p.date ? esc(short(p.date)) : '未排日期'}${p.start ? ' ' + esc(p.start) + (p.end ? '–' + esc(p.end) : '') : ''}</span>`,
+    `<span>${esc(p.title)}</span>`
+  ].join('');
+}
+// 開頭說「日曆」→ 日曆事項；開頭說「待辦」→ 待辦；都沒說：有時間是日曆事項，沒時間是待辦
+function kindOf(p) {
+  const t = String(p.title || '');
+  const m = t.match(/^\s*(待辦事項|代辦事項|日曆|日歷|行事曆|行程|待辦|代辦)[\s:：，,。]*/);
+  if (m) {
+    p.title = t.slice(m[0].length).trim() || t;
+    return /待辦|代辦/.test(m[1]) ? 'task' : 'event';
+  }
+  return p.start ? 'event' : 'task';
+}
+function addQuick() {
+  const v = cap.value.trim();
+  if (!v) return;
+  const p = parseInput(v);
+  const it = {
+    id: uid(), kind: kindOf(p), title: p.title, notes: '',
+    projectId: p.proj.id, date: p.date, start: p.start, end: p.end,
+    done: false, doneAt: null, source: 'quick', ext: null, createdAt: Date.now()
+  };
+  put(it);
+  cap.value = ''; preview(); cap.focus();
+  toast(p.date ? `已排到 ${short(p.date)}${p.start ? ' ' + p.start : ''}` : `已放進「${p.proj.name}」`, '復原', () => del(it.id));
+}
+$('capForm').addEventListener('submit', e => { e.preventDefault(); addQuick(); });
+cap.addEventListener('input', preview);
+addEventListener('keydown', e => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+  if ((e.key === '/' && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) { e.preventDefault(); cap.focus(); cap.select(); }
+  if (e.key === 'Escape') { closeSheet('edit'); closeSheet('settings'); }
+  if (!typing && $('edit').hidden && $('settings').hidden) {
+    if (e.key === 'ArrowLeft') $('prev').click();
+    if (e.key === 'ArrowRight') $('next').click();
+  }
+});
+
+// ───────── 提示 ─────────
+let toastT;
+function toast(msg, act, fn) {
+  $('toastMsg').textContent = msg;
+  const b = $('toastAct');
+  b.hidden = !act; b.textContent = act || '';
+  b.onclick = () => { $('toast').hidden = true; fn && fn(); };
+  $('toast').hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { $('toast').hidden = true; }, act ? 8000 : 5000);
+}
+
+
+// ───────── 點日曆空白處直接新增 ─────────
+let qa = null;
+function slotClick(e) {
+  if (e.target.closest('button,input,select,textarea,a,.dn,[data-goday],#qa,.sheet,header,aside')) return;
+  let date = null, start = null;
+  const wk = e.target.closest('.week');
+  if (wk) { const r = wk.getBoundingClientRect(); date = shift(wk.dataset.ws, Math.max(0, Math.min(6, Math.floor((e.clientX - r.left) / r.width * 7)))); }
+  const row = e.target.closest('.mrow'); if (row) date = row.dataset.d;
+  const sl = e.target.closest('.slot');
+  if (sl) { date = S.view; const r = sl.getBoundingClientRect(); start = pad(sl.dataset.h) + ':' + (e.clientY > r.top + r.height / 2 ? '30' : '00'); }
+  if (e.target.closest('#allZone')) date = S.view;
+  if (!date) return;
+  openQA(date, start, e.clientX, e.clientY);
+}
+function openQA(date, start, x, y, endDate) {
+  closeQA();
+  qa = { date, start };
+  selMark(date, endDate || date);
+  const box = document.createElement('div');
+  box.id = 'qa';
+  box.innerHTML = `<div class="qh">${start ? esc(short(date)) + ' ' + esc(start) + ' ' : ''}新增</div>
+    ${start ? '' : `<div class="qd"><input type="date" id="qaD1" value="${esc(date)}"><span>到</span><input type="date" id="qaD2" value="${esc(endDate || date)}"></div>`}
+    <input id="qaIn" placeholder="${start ? '例如：跟廠商開會' : '例如：下午三點 量尺寸 #ks'}" autocomplete="off">
+    <div class="qp" id="qaPv"></div>
+    <div class="acts"><button class="btn pri" id="qaGo">加入</button><button class="btn" id="qaX">取消</button></div>`;
+  document.body.append(box);
+  const w = Math.min(320, innerWidth - 24);
+  box.style.width = w + 'px';
+  box.style.left = Math.max(12, Math.min(x - 20, innerWidth - w - 12)) + 'px';
+  box.style.top = Math.max(12, Math.min(y + 8, innerHeight - 240)) + 'px';
+  const inp = $('qaIn');
+  const pv = () => {
+    const v = inp.value.trim(); if (!v) { $('qaPv').textContent = ''; return; }
+    const p = parseInput(v);
+    const [d1, d2] = qaRange();
+    $('qaPv').textContent = `${p.proj.name}・${short(d1)}${d2 > d1 ? '–' + short(d2) : ''}${(p.start || start) ? ' ' + (p.start || start) + (p.end ? '–' + p.end : '') : ''}・${p.title}`;
+  };
+  inp.addEventListener('input', pv);
+  for (const id of ['qaD1', 'qaD2']) $(id)?.addEventListener('change', () => {
+    const a = $('qaD1'), b = $('qaD2');
+    if (id === 'qaD1' && b.value < a.value) b.value = a.value;
+    if (id === 'qaD2' && b.value < a.value) a.value = b.value;
+    selMark(a.value, b.value); pv();
+  });
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); qaSave(); } if (e.key === 'Escape') closeQA(); });
+  $('qaGo').onclick = qaSave; $('qaX').onclick = closeQA;
+  inp.focus();
+}
+function qaRange() {
+  const a = $('qaD1')?.value || qa?.date, b = $('qaD2')?.value || a;
+  return b > a ? [a, b] : [a, a];
+}
+function qaSave() {
+  const v = $('qaIn')?.value.trim(); if (!v || !qa) return closeQA();
+  const p = parseInput(v);
+  const st = p.start || qa.start;
+  const [d1, d2] = qaRange(), multi = d2 > d1;
+  const k = kindOf(p);
+  const it = { id: uid(), kind: multi ? 'event' : (k === 'task' && /^\s*(待辦|代辦)/.test(v)) ? 'task' : st ? 'event' : k, title: p.title, notes: '', projectId: p.proj.id, date: d1, endDate: multi ? d2 : null, start: multi ? null : st, end: multi ? null : p.end,
+    done: false, doneAt: null, source: 'manual', ext: null, createdAt: Date.now() };
+  put(it); closeQA();
+  toast(`已加到 ${short(it.date)}${multi ? '–' + short(d2) : ''}${st && !multi ? ' ' + st : ''}`, '復原', () => del(it.id));
+}
+function closeQA() { $('qa')?.remove(); qa = null; selMark(); }
+// 月曆格子標示選取範圍
+function selMark(a, b) {
+  document.querySelectorAll('.week .cell.sel').forEach(c => c.classList.remove('sel'));
+  if (!a) return;
+  if (b < a) [a, b] = [b, a];
+  document.querySelectorAll('.week').forEach(w => w.querySelectorAll('.cell[data-col]').forEach(c => {
+    const d = shift(w.dataset.ws, +c.dataset.col); if (d >= a && d <= b) c.classList.add('sel');
+  }));
+}
+// 桌機：在月曆空白處按住拖過好幾天 → 新增跨日事項
+function cellDate(x, y) {
+  const el = document.elementFromPoint(x, y); const wk = el?.closest?.('.week'); if (!wk) return null;
+  const r = wk.getBoundingClientRect(); return shift(wk.dataset.ws, Math.max(0, Math.min(6, Math.floor((x - r.left) / r.width * 7))));
+}
+let rsel = null;
+document.addEventListener('mousedown', e => {
+  if (e.button !== 0 || !e.target.closest('.week') || e.target.closest('.drag,.it,button,input,.dn,[data-goday],#qa')) return;
+  const d = cellDate(e.clientX, e.clientY); if (d) { rsel = { a: d, b: d, moved: false }; e.preventDefault(); }
+});
+document.addEventListener('mousemove', e => {
+  if (!rsel) return;
+  const d = cellDate(e.clientX, e.clientY);
+  if (d && d !== rsel.b) { rsel.b = d; rsel.moved = true; selMark(rsel.a, rsel.b); }
+});
+document.addEventListener('mouseup', e => {
+  if (!rsel) return;
+  const r = rsel; rsel = null;
+  if (r.moved && r.a !== r.b) { justDragged = true; const [a, b] = r.a < r.b ? [r.a, r.b] : [r.b, r.a]; openQA(a, null, e.clientX, e.clientY, b); }
+  else selMark();
+});
+document.addEventListener('pointerdown', e => { if (qa && !e.target.closest('#qa')) closeQA(); }, true);
+
+// ───────── 點擊：完成、編輯、切換 ─────────
+let justDragged = false, clickT = 0;
+function toggleDone(id) {
+  const it = S.items.get(id); if (!it) return;
+  const was = { ...it };
+  const kids = !it.done ? kidsOf(it.id).filter(k => !k.done).map(k => ({ ...k })) : [];
+  put({ ...it, done: !it.done, doneAt: it.done ? null : Date.now() });
+  kids.forEach(k => put({ ...k, done: true, doneAt: Date.now() }));
+  toast(it.done ? `「${it.title}」改回未完成` : kids.length ? `完成了（含 ${kids.length} 個子工作）` : '完成了', '復原', () => { put(was); kids.forEach(k => put(k)); });
+}
+document.addEventListener('click', e => {
+  if (justDragged) { justDragged = false; e.preventDefault(); return; }
+  const tog = e.target.closest('[data-tog]');
+  if (tog) { const id = tog.dataset.tog; S.closed.has(id) ? S.closed.delete(id) : S.closed.add(id); ls.set('cal.closedP', [...S.closed]); render(); return; }
+  const wkM = narrow() && e.target.closest('#grid .week');
+  if (wkM) { const d = cellDate(e.clientX, e.clientY); if (d) { if (d.slice(0, 7) !== S.view.slice(0, 7)) { S.view = S.base = d.slice(0, 8) + '01'; S.extra = 1; } S.sel = d; render(); gPullSoon(); } return; }
+  const gd = e.target.closest('[data-goday]');
+  if (gd) { S.view = gd.dataset.goday; S.mode = 'day'; render(); scrollTo(0, 0); return; }
+  const c = e.target.closest('.drag');
+  if (!c) { slotClick(e); return; }
+  const it = S.items.get(c.dataset.id);
+  if (!it) return;
+  // 月曆格子：點一下待辦＝打勾（可復原），連點兩下＝編輯
+  if (c.closest('.week') && it.kind !== 'event') {
+    clearTimeout(clickT);
+    if (e.detail >= 2) { openEdit(it.id); return; }
+    clickT = setTimeout(() => toggleDone(it.id), 260);
+    return;
+  }
+  if (e.target.closest('[data-act=toggle]')) {
+    toggleDone(it.id);
+    return;
+  }
+  openEdit(it.id);
+});
+
+let editing = null;
+function openEdit(id, restore) {
+  const it = S.items.get(id);
+  if (!it) return;
+  editing = id;
+  const f = restore || it;
+  $('eTitle').value = f.title || '';
+  $(f.kind === 'event' ? 'eKindEvent' : 'eKindTask').checked = true;
+  $('eDate').value = f.date || '';
+  $('eStart').value = f.start || '';
+  $('eEnd').value = f.end || '';
+  $('eProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  $('eProj').value = projOf(f.projectId).id;
+  $('eNotes').value = f.notes || '';
+  fillParent(f.projectId, f.parentId);
+  renderKids();
+  $('edit').hidden = false;
+  $('eDone').textContent = it.done ? '改回未完成' : (it.kind === 'event' ? '標成完成' : '完成（打勾）');
+  $('eDone').hidden = it.kind === 'event' && !it.done;
+  if (!restore && !narrow()) $('eTitle').focus();
+}
+function fillParent(projectId, parentId) {
+  const pid = projOf(projectId).id;
+  const opts = tasks().filter(x => x.id !== editing && !x.parentId && x.kind === 'task' && !x.done && projOf(x.projectId).id === pid && !kidsOf(editing).some(k => k.id === x.id));
+  $('eParent').innerHTML = '<option value="">（沒有，這是大項）</option>' + opts.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('');
+  $('eParent').value = opts.some(x => x.id === parentId) ? parentId : '';
+  $('eParentWrap').hidden = !opts.length && !parentId;
+}
+function renderKids() {
+  const it = S.items.get(editing);
+  const ks = it ? kidsOf(it.id).sort(byTime) : [];
+  $('eKidsWrap').hidden = !!it?.parentId;
+  $('eKids').innerHTML = ks.map(k => `<div class="kid${k.done ? ' done' : ''}" data-kid="${esc(k.id)}" style="--c:${okColor(projOf(k.projectId).color)}"><button class="chk" data-kidtog aria-label="完成"></button><span>${esc(k.title)}</span>${k.date ? `<small class="num">${esc(short(k.date))}</small>` : ''}</div>`).join('');
+}
+$('eProj').addEventListener('change', e => fillParent(e.target.value, $('eParent').value));
+$('eKids').addEventListener('click', e => {
+  const row = e.target.closest('[data-kid]'); if (!row) return;
+  const k = S.items.get(row.dataset.kid); if (!k) return;
+  if (e.target.closest('[data-kidtog]')) { put({ ...k, done: !k.done, doneAt: k.done ? null : Date.now() }); renderKids(); toast(k.done ? '改回未完成' : '完成了', '復原', () => { put(k); if (editing) renderKids(); }); }
+  else { const back = editing; closeSheet('edit'); openEdit(k.id); }
+});
+function addKid() {
+  const it = S.items.get(editing); const v = $('eKidNew').value.trim();
+  if (!it || !v) return;
+  const p = parseQuick(v);
+  put({ id: uid(), kind: 'task', title: p.title, notes: '', projectId: projOf(it.projectId).id, parentId: it.id, date: p.date, start: p.start, end: p.end, done: false, doneAt: null, source: 'manual', ext: null, createdAt: Date.now() });
+  $('eKidNew').value = ''; renderKids(); $('eKidNew').focus();
+}
+$('eKidAdd').onclick = addKid;
+$('eKidNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addKid(); } });
+function editValues() {
+  return {
+    parentId: $('eParent').value || null,
+    title: $('eTitle').value.trim(), kind: $('eKindEvent').checked ? 'event' : 'task',
+    date: $('eDate').value || null, start: $('eStart').value || null, end: $('eEnd').value || null,
+    projectId: $('eProj').value, notes: $('eNotes').value
+  };
+}
+function closeSheet(id) { $(id).hidden = true; if (id === 'edit') editing = null; }
+$('eSave').onclick = () => {
+  const it = S.items.get(editing); if (!it) return closeSheet('edit');
+  const v = editValues();
+  if (!v.title) v.title = it.title;
+  if (!v.date) { v.start = null; v.end = null; }
+  if (!v.start) v.end = null;
+  if (v.start && v.end && toMin(v.end) <= toMin(v.start)) v.end = null;
+  const was = { ...it }, kidsWas = v.projectId !== it.projectId ? kidsOf(it.id).map(k => ({ ...k })) : [];
+  put({ ...it, ...v });
+  kidsWas.forEach(k => put({ ...k, projectId: v.projectId }));
+  closeSheet('edit');
+  toast('已儲存', '復原', () => { put(was); kidsWas.forEach(k => put(k)); });
+};
+$('eToday').onclick = () => { const it = S.items.get(editing); if (it) put({ ...it, ...editValues(), date: todayStr() }); closeSheet('edit'); };
+$('eInbox').onclick = () => { const it = S.items.get(editing); if (it) put({ ...it, ...editValues(), date: null, start: null, end: null }); closeSheet('edit'); };
+$('eDel').onclick = () => {
+  const it = S.items.get(editing); if (!it) return;
+  const kids = kidsOf(it.id).map(k => ({ ...k }));
+  closeSheet('edit'); del(it.id); kids.forEach(k => del(k.id));
+  toast(kids.length ? `已刪除（含 ${kids.length} 個子工作）` : '已刪除', '復原', () => { put({ ...it }); kids.forEach(k => put(k)); });
+};
+$('eDone').onclick = () => {
+  const it = S.items.get(editing); if (!it) return closeSheet('edit');
+  const was = { ...it }, kids = !it.done ? kidsOf(it.id).filter(k => !k.done).map(k => ({ ...k })) : [];
+  put({ ...it, done: !it.done, doneAt: it.done ? null : Date.now() });
+  kids.forEach(k => put({ ...k, done: true, doneAt: Date.now() }));
+  closeSheet('edit');
+  toast(it.done ? `「${it.title}」改回未完成` : kids.length ? `完成了（含 ${kids.length} 個子工作）` : '完成了', '復原', () => { put(was); kids.forEach(k => put(k)); });
+};
+$('eClose').onclick = () => closeSheet('edit');
+$('edit').addEventListener('click', e => { if (e.target === $('edit')) closeSheet('edit'); });
+
+// ───────── 導覽 ─────────
+function step(n) {
+  if (S.mode === 'month') { S.base = shiftMonth(S.view, n); S.view = S.base; S.extra = 1; }
+  else S.view = shift(S.view, n);
+  render(); scrollTo(0, 0); gPullSoon();
+}
+// 月覽往下捲：接著顯示下個月，標題跟著換
+let scT = 0;
+addEventListener('scroll', () => {
+  if (S.mode !== 'month' || scT || narrow()) return;
+  scT = requestAnimationFrame(() => {
+    scT = 0;
+    const hb = document.querySelector('header').getBoundingClientRect().bottom + 30;
+    const els = narrow() ? document.querySelectorAll('.mrow') : document.querySelectorAll('.week');
+    for (const el of els) {
+      if (el.getBoundingClientRect().bottom > hb) {
+        const ds = narrow() ? el.dataset.d : shift(el.dataset.ws, 3);
+        const m = ds.slice(0, 8) + '01';
+        if (S.view.slice(0, 7) !== m.slice(0, 7)) { S.view = m; setTitleMonth(m); gPullSoon(); }
+        break;
+      }
+    }
+    const docH = document.documentElement.scrollHeight;
+    if (innerHeight + scrollY > docH - 900 && S.extra < 24) { S.extra++; render(); gPullSoon(); }
+  });
+}, { passive: true });
+let swp = null;
+$('grid').addEventListener('touchstart', e => { if (narrow() && e.touches.length === 1) swp = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
+$('grid').addEventListener('touchend', e => {
+  if (!swp || S.dragging) { swp = null; return; }
+  const t = e.changedTouches[0], dx = t.clientX - swp.x, dy = t.clientY - swp.y; swp = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) step(dx < 0 ? 1 : -1);
+}, { passive: true });
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('goToday').onclick = () => { S.view = todayStr(); S.base = S.view.slice(0, 8) + '01'; S.extra = 1; render(); scrollTo(0, 0); scrollToToday(); };
+$('mMonth').onclick = () => { S.mode = 'month'; S.base = S.view.slice(0, 8) + '01'; S.extra = 1; render(); scrollTo(0, 0); };
+$('mDay').onclick = () => { S.mode = 'day'; if (S.view.slice(0, 7) !== todayStr().slice(0, 7)) S.view = S.view; render(); };
+$('tabCal').onclick = () => { S.tab = 'cal'; render(); };
+$('tabInbox').onclick = () => { S.tab = 'inbox'; render(); };
+$('moveLate').onclick = () => {
+  const td = todayStr();
+  const was = tasks().filter(x => x.date && x.date < td && !x.done && x.kind !== 'event').map(x => ({ ...x }));
+  was.forEach(x => put({ ...x, date: td }));
+  toast('逾期事項都移到今天了', '復原', () => was.forEach(x => put(x)));
+};
+function scrollToToday() {
+  if (S.mode === 'month' && narrow()) { S.sel = todayStr(); render(); }
+  else if (S.mode === 'day') document.querySelector('.now')?.closest('.hr')?.scrollIntoView({ block: 'center' });
+}
+let lastDay = todayStr();
+setInterval(() => { const t = todayStr(); if (t !== lastDay) { if (S.view === lastDay) S.view = t; lastDay = t; } render(); }, 60000);
+
+// ───────── 拖曳：滑鼠直接拖；手機按住 0.3 秒再拖 ─────────
+let drag = null, press = null, raf = 0;
+function beginDrag(el, x, y) {
+  const r = el.getBoundingClientRect();
+  const g = el.cloneNode(true);
+  g.classList.add('ghost'); g.style.width = Math.max(r.width, 160) + 'px';
+  if (g.classList.contains('it')) g.style.background = 'var(--surface)';
+  document.body.append(g);
+  el.classList.add('lifting');
+  drag = { id: el.dataset.id, g, el, dx: Math.min(x - r.left, 40), dy: y - r.top, x, y, target: null };
+  S.dragging = true;
+  document.body.classList.add('dragging');
+  try { navigator.vibrate?.(12); } catch {}
+  moveDrag(x, y);
+  raf = requestAnimationFrame(autoScroll);
+}
+function clearOver() { document.querySelectorAll('.over').forEach(el => { el.classList.remove('over', 'half-a', 'half-b'); el.querySelector('.drophint')?.remove(); }); }
+function moveDrag(x, y) {
+  drag.x = x; drag.y = y;
+  drag.g.style.transform = `translate(${x - drag.dx}px,${y - drag.dy}px)`;
+  const el = document.elementFromPoint(x, y)?.closest('[data-drop]');
+  clearOver(); drag.target = null;
+  if (!el) return;
+  el.classList.add('over');
+  const k = el.dataset.drop;
+  if (k === 'h') {
+    const r = el.getBoundingClientRect();
+    const half = y > r.top + r.height / 2 ? 30 : 0;
+    el.classList.add(half ? 'half-b' : 'half-a');
+    const hint = document.createElement('span');
+    hint.className = 'drophint num'; hint.textContent = pad(el.dataset.h) + ':' + pad(half);
+    el.append(hint);
+    drag.target = { type: 'h', h: +el.dataset.h, m: half };
+  } else if (k === 'd') drag.target = { type: 'd', d: el.dataset.d };
+  else if (k === 'w') {
+    const r = el.getBoundingClientRect(), col = Math.max(0, Math.min(6, Math.floor((x - r.left) / r.width * 7)));
+    el.classList.remove('over');
+    el.querySelector(`.cell[data-col="${col}"]`)?.classList.add('over');
+    drag.target = { type: 'd', d: shift(el.dataset.ws, col) };
+  }
+  else if (k === 'p') drag.target = { type: 'p', p: el.dataset.p };
+  else if (k === 'k') { if (el.dataset.k === drag.id) { el.classList.remove('over'); drag.target = null; const z = el.parentElement.closest('[data-drop]'); if (z) { z.classList.add('over'); drag.target = { type: 'p', p: z.dataset.p }; } } else drag.target = { type: 'k', k: el.dataset.k }; }
+  else drag.target = { type: k };
+}
+function autoScroll() {
+  if (!drag) return;
+  const top = narrow() ? 200 : 180, H = innerHeight;
+  let dy = 0;
+  if (drag.y < top) dy = -Math.ceil((top - drag.y) / 6);
+  else if (drag.y > H - 70) dy = Math.ceil((drag.y - (H - 70)) / 6);
+  if (dy) {
+    const pane = $('inboxPane'), r = pane.getBoundingClientRect();
+    const inPane = !narrow() && drag.x >= r.left && drag.x <= r.right;
+    (inPane ? pane : document.scrollingElement).scrollBy(0, dy);
+    moveDrag(drag.x, drag.y);
+  }
+  raf = requestAnimationFrame(autoScroll);
+}
+function endDrag(cancel) {
+  if (!drag) return;
+  cancelAnimationFrame(raf);
+  const { id, target, g, el } = drag;
+  g.remove(); el.classList.remove('lifting'); clearOver();
+  document.body.classList.remove('dragging');
+  drag = null; S.dragging = false;
+  justDragged = true; setTimeout(() => { justDragged = false; }, 400);
+  if (!cancel && target) applyDrop(id, target); else render();
+}
+function applyDrop(id, t) {
+  const it = S.items.get(id);
+  if (!it) return render();
+  const was = { ...it }, n = { ...it };
+  if (t.type === 'h') {
+    const s = t.h * 60 + t.m;
+    const dur = it.start && it.end ? toMin(it.end) - toMin(it.start) : (it.kind === 'event' ? 60 : 0);
+    n.date = S.view; n.start = fromMin(s); n.end = dur > 0 ? fromMin(Math.min(s + dur, 23 * 60 + 59)) : null;
+  } else if (t.type === 'd') { if (n.endDate) n.endDate = shift(n.endDate, Math.round((parseYmd(t.d) - parseYmd(n.date)) / 864e5)); n.date = t.d; }
+  else if (t.type === 'allday') { n.date = S.view; n.start = n.end = null; }
+  else if (t.type === 'p') { n.date = n.start = n.end = null; if (n.projectId !== t.p) n.parentId = null; n.projectId = t.p; }
+  else if (t.type === 'k') {
+    const par = S.items.get(t.k);
+    if (!par || par.id === id || kidsOf(id).length || par.parentId) return render();
+    n.parentId = par.id; n.projectId = par.projectId; n.date = n.start = n.end = null;
+    put(n); toast(`放到「${par.title}」底下`, '復原', () => put(was)); return;
+  }
+  else return render();
+  if (n.date === was.date && n.start === was.start && n.projectId === was.projectId && n.parentId === was.parentId) return render();
+  put(n);
+  toast(n.date ? `移到 ${short(n.date)}${n.start ? ' ' + n.start : ''}` : `移到「${projOf(n.projectId).name}」`, '復原', () => put(was));
+}
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse' || e.button !== 0) return;
+  const c = e.target.closest('.drag');
+  if (!c || e.target.closest('button')) return;
+  press = { c, x: e.clientX, y: e.clientY };
+});
+document.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse') return;
+  if (drag) { moveDrag(e.clientX, e.clientY); return; }
+  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5) { beginDrag(press.c, e.clientX, e.clientY); press = null; }
+});
+document.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') return; press = null; if (drag) endDrag(false); });
+let lp = null;
+document.addEventListener('touchstart', e => {
+  if (e.touches.length !== 1) return;
+  const c = e.target.closest('.drag');
+  if (!c || e.target.closest('button')) return;
+  const t = e.touches[0];
+  lp = { c, x: t.clientX, y: t.clientY, timer: setTimeout(() => { if (lp) beginDrag(lp.c, lp.x, lp.y); }, 300) };
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  const t = e.touches[0];
+  if (drag) { e.preventDefault(); moveDrag(t.clientX, t.clientY); return; }
+  if (lp && Math.hypot(t.clientX - lp.x, t.clientY - lp.y) > 10) { clearTimeout(lp.timer); lp = null; }
+}, { passive: false });
+document.addEventListener('touchend', e => {
+  if (lp) { clearTimeout(lp.timer); lp = null; }
+  if (drag) { e.preventDefault(); endDrag(false); }
+});
+document.addEventListener('touchcancel', () => { if (lp) { clearTimeout(lp.timer); lp = null; } if (drag) endDrag(true); });
+document.addEventListener('contextmenu', e => { if (e.target.closest('.drag') && (drag || lp)) e.preventDefault(); });
+
+// ───────── 專案 ─────────
+function newProject(name) {
+  const n = projects().length;
+  const p = { id: 'p-' + uid(), kind: 'project', name: name || '新專案', color: PALETTE[n % PALETTE.length], order: n, source: 'local' };
+  put(p);
+  return p;
+}
+function renderSettings() {
+  $('projEdit').innerHTML = projects().map(p => `<div class="prow" data-proj="${esc(p.id)}">
+    <input type="color" value="${okColor(p.color)}" aria-label="顏色">
+    <input type="text" value="${esc(p.name)}" aria-label="名稱">
+    <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label></div>`).join('');
+  $('defProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  $('defProj').value = projOf(S.defProj).id;
+  renderDesk(); renderG();
+}
+const saveProj = (id, patch) => { const p = projects().find(x => x.id === id); if (p) put({ ...p, ...patch }); };
+$('projEdit').addEventListener('change', e => {
+  const row = e.target.closest('[data-proj]'); if (!row) return;
+  const id = row.dataset.proj;
+  if (e.target.type === 'color') saveProj(id, { color: e.target.value });
+  else if (e.target.type === 'text') { const n = e.target.value.trim(); if (n) saveProj(id, { name: n }); }
+  else if (e.target.type === 'checkbox') { e.target.checked ? S.hidden.delete(id) : S.hidden.add(id); ls.set('cal.hiddenP', [...S.hidden]); render(); }
+});
+$('addProj2').onclick = () => {
+  newProject(); renderSettings();
+  const inputs = $('projEdit').querySelectorAll('input[type=text]');
+  inputs[inputs.length - 1]?.select();
+};
+$('addProj').onclick = () => { renderSettings(); $('settings').hidden = false; $('addProj2').click(); };
+$('defProj').addEventListener('change', e => { S.defProj = e.target.value; ls.set('cal.defP', S.defProj); preview(); render(); });
+$('setBtn').onclick = () => { renderSettings(); $('settings').hidden = false; };
+$('sClose').onclick = () => closeSheet('settings');
+$('settings').addEventListener('click', e => { if (e.target === $('settings')) closeSheet('settings'); });
+
+// ───────── 匯入 Google Tasks（Google 匯出的 Tasks.json） ─────────
+function importGoogle(data) {
+    const lists = Array.isArray(data.items) ? data.items : Array.isArray(data) ? data : [];
+    if (!lists.length) throw new Error('找不到清單');
+    const existing = new Map();
+    for (const x of S.items.values()) if (x.ext?.googleId) existing.set(x.ext.googleId, x);
+    const cutoff = Date.now() - 60 * 864e5;
+    let added = 0, updated = 0, skipped = 0, newLists = 0;
+    for (const L of lists) {
+      const name = String(L.title || '未命名清單').slice(0, 60);
+      let p = projects().find(x => x.ext?.googleListId && x.ext.googleListId === L.id) || projects().find(x => x.name === name);
+      if (!p && (name === 'My Tasks' || name === '我的工作' || name === '我的任務')) p = projOf('p-todo');
+      if (!p) { p = newProject(name); p.source = 'google'; p.ext = { googleListId: L.id || null }; put(p, true); newLists++; }
+      for (const t of (L.items || [])) {
+        if (!t || !t.title || t.deleted) { skipped++; continue; }
+        const done = t.status === 'completed';
+        if (done && Date.parse(t.completed || t.updated || 0) < cutoff) { skipped++; continue; }
+        const date = typeof t.due === 'string' ? t.due.slice(0, 10) : null;
+        let start = null, end = null;
+        const sch = Array.isArray(t.scheduled_time) ? t.scheduled_time[0] : null;
+        if (sch?.start) { const sd = new Date(sch.start); if (!isNaN(sd)) { start = pad(sd.getHours()) + ':' + pad(sd.getMinutes()); } }
+        if (sch?.end) { const ed = new Date(sch.end); if (!isNaN(ed)) end = pad(ed.getHours()) + ':' + pad(ed.getMinutes()); }
+        if (start === '00:00' && (!end || end === '00:00')) { start = end = null; }
+        const gid = t.id || (L.id + ':' + t.title + ':' + (t.due || ''));
+        const old = existing.get(gid);
+        const base = {
+          kind: 'task', title: String(t.title).slice(0, 500), notes: String(t.notes || '').slice(0, 5000),
+          projectId: p.id, date: /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : null, start, end,
+          done, doneAt: done ? Date.parse(t.completed || t.updated) || Date.now() : null, source: 'google', ext: { googleId: gid, googleListId: L.id || null }
+        };
+        if (old) { put({ ...old, ...base, projectId: old.projectId, date: old.date ?? base.date, start: old.start ?? base.start, end: old.end ?? base.end }, true); updated++; }
+        else { put({ id: 'g-' + uid(), ...base, createdAt: Date.parse(t.updated) || Date.now() }, true); added++; }
+      }
+    }
+    saveLocal(); migrate(); render();
+    return `新增 ${added} 項、更新 ${updated} 項${newLists ? `、建立 ${newLists} 個專案` : ''}${skipped ? `（略過 ${skipped} 項兩個月前已完成或空白的）` : ''}。`;
+}
+$('gImport').addEventListener('change', async e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  const msg = $('gMsg');
+  try {
+    const r = importGoogle(JSON.parse(await f.text()));
+    renderSettings(); msg.textContent = r;
+    toast('Google Tasks 匯入完成');
+  } catch (err) {
+    console.warn(err);
+    msg.textContent = '讀不懂這個檔案，請選 Google 匯出裡的 Tasks.json。';
+  }
+});
+
+// ───────── Windows 桌面 App：安裝、全域快捷鍵 ─────────
+const KEY = 'Alt+Shift+N';
+let desk = null, keyState = null, keyOn = false, instState = null;
+function drawIcon() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#0b5d63'; x.beginPath(); x.roundRect(8, 8, 240, 240, 56); x.fill();
+  x.fillStyle = '#fbfbfa'; x.beginPath(); x.roundRect(56, 60, 144, 140, 16); x.fill();
+  x.fillStyle = '#c8461a'; x.beginPath(); x.roundRect(56, 60, 144, 34, [16, 16, 0, 0]); x.fill();
+  x.fillStyle = '#17181b'; x.font = '600 78px Inter, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(String(new Date().getDate()), 128, 152);
+  return c.toDataURL('image/png');
+}
+async function regKey() {
+  try {
+    keyOn = await desk.globalShortcut.register(KEY, () => { desk.window.show().catch(() => {}); setTimeout(() => { cap.focus(); cap.select(); }, 60); });
+  } catch (e) { console.warn(e); keyOn = false; }
+  keyState = await desk.permissions.state('shortcuts').catch(() => keyState);
+  renderDesk();
+}
+function renderDesk() {
+  const box = $('deskBox');
+  if (desk?.globalShortcut) {
+    box.innerHTML = keyOn
+      ? `電腦 App 已安裝。在任何畫面按 <b>${KEY}</b> 就會叫出輸入框（App 要開著，縮小也行）。`
+      : keyState === 'denied' ? `全域快捷鍵被關掉了。<button class="sm" id="keyManage">打開權限設定</button>`
+      : `電腦 App 已安裝。<button class="sm" id="keyOn">啟用全域快捷鍵 ${KEY}</button>`;
+  } else if (instState === 'available' || instState === 'installed') {
+    box.innerHTML = instState === 'installed' && desk?.install?.open
+      ? `這台電腦已經裝好 App。<button class="sm" id="instOpen">打開 App</button>`
+      : `Windows：裝成電腦 App 後有自己的視窗和圖示，還能用 <b>${KEY}</b> 在任何畫面快速新增。<button class="sm" id="inst">安裝成電腦 App</button>`;
+  } else box.textContent = 'Windows：用 Edge 或 Chrome 打開這個網址，按網址列右邊的「安裝」圖示，就會變成電腦上的 App。';
+  $('keyOn') && ($('keyOn').onclick = regKey);
+  $('keyManage') && ($('keyManage').onclick = () => desk.permissions.manage().then(regKey).catch(() => {}));
+  $('inst') && ($('inst').onclick = () => desk.install.request().then(s => { if (s === 'installed') instState = 'installed'; renderDesk(); }).catch(() => {}));
+  $('instOpen') && ($('instOpen').onclick = () => desk.install.open().catch(() => {}));
+}
+async function initDesktop() {
+  renderDesk(); return;
+  desk = await c.use('desktop'); if (!desk) return;
+  if (desk.app?.dock) desk.app.dock.setIcon(drawIcon()).catch(() => {});
+  if (desk.globalShortcut && desk.permissions) {
+    keyState = await desk.permissions.state('shortcuts').catch(() => null);
+    if (keyState === 'granted') await regKey();
+  } else if (desk.install) instState = await desk.install.state().catch(() => null);
+  renderDesk();
+}
+
+// ───────── 語音輸入 ─────────
+let dict = null, listening = false;
+async function initDictation() {
+  return;
+  dict = await c.use('dictation'); if (!dict) return;
+  $('mic').hidden = false;
+  let base = '';
+  dict.onPartial(({ text }) => { cap.value = (base + ' ' + text).trim(); preview(); });
+  dict.onFinal(({ text }) => { base = (base + ' ' + text).trim(); cap.value = base; preview(); });
+  dict.onState(({ state }) => { listening = state === 'listening'; $('mic').classList.toggle('on', listening); if (listening) base = cap.value.trim(); });
+}
+$('mic').onclick = () => {
+  if (!dict) return;
+  if (listening) { dict.stop().catch(() => {}); return; }
+  dict.start().catch(e => { if (String(e?.code || e?.message || e).includes('not_granted')) $('mic').hidden = true; });
+};
+
+
+// ───────── Google 行事曆雙向同步（透過你的 Google Calendar 連接器） ─────────
+const G = { mcp: null, cals: ls.get('cal.gCals', []), off: new Set(ls.get('cal.gOff', [])), target: ls.get('cal.gTarget', 'primary'), msg: '', busy: false, pulled: new Map(), ready: false };
+// 直接呼叫 Google Calendar API；回傳的格式跟之前的連接器一樣，所以下面的同步程式不用改
+const CAL = 'https://www.googleapis.com/calendar/v3';
+const off = () => { const m = -new Date().getTimezoneOffset(), a = Math.abs(m); return (m >= 0 ? '+' : '-') + pad(Math.floor(a / 60)) + ':' + pad(a % 60); };
+const rfc = t => /[zZ]|[+-]\d\d:\d\d$/.test(t) ? t : t + off();
+const cid = c => encodeURIComponent(c || 'primary');
+function evBody(i) {
+  const b = {};
+  if (i.summary != null) b.summary = i.summary;
+  if (i.description != null) b.description = i.description;
+  if (i.startTime) {
+    if (i.allDay) { b.start = { date: i.startTime.slice(0, 10) }; b.end = { date: (i.endTime || i.startTime).slice(0, 10) }; }
+    else { b.start = { dateTime: rfc(i.startTime) }; b.end = { dateTime: rfc(i.endTime || i.startTime) }; }
+  }
+  return b;
+}
+async function gcall(tool, i = {}) {
+  if (tool === 'list_calendars') {
+    const r = await gapi(`${CAL}/users/me/calendarList?maxResults=250`);
+    return { calendars: (r?.items || []).map(c => ({ id: c.primary ? c.id : c.id, summary: c.summaryOverride || c.summary || c.id, primary: !!c.primary })) };
+  }
+  if (tool === 'list_events') {
+    const q = new URLSearchParams({ singleEvents: 'true', maxResults: String(Math.min(i.pageSize || 250, 2500)) });
+    if (i.startTime) q.set('timeMin', rfc(i.startTime));
+    if (i.endTime) q.set('timeMax', rfc(i.endTime));
+    if (i.orderBy) q.set('orderBy', i.orderBy);
+    if (i.pageToken) q.set('pageToken', i.pageToken);
+    if (i.fullText) q.set('q', i.fullText);
+    const r = await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events?${q}`);
+    return { events: r?.items || [], nextPageToken: r?.nextPageToken || null };
+  }
+  if (tool === 'create_event') return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events?sendUpdates=none`, { method: 'POST', body: JSON.stringify(evBody(i)) });
+  if (tool === 'update_event') return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events/${encodeURIComponent(i.eventId)}?sendUpdates=none`, { method: 'PATCH', body: JSON.stringify(evBody(i)) });
+  if (tool === 'delete_event') {
+    try { return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events/${encodeURIComponent(i.eventId)}?sendUpdates=none`, { method: 'DELETE' }); }
+    catch (e) { if (e.status === 404 || e.status === 410) return null; throw e; }
+  }
+  throw new Error('unknown ' + tool);
+}
+
+const errText = e => (e && (e.code || e.message)) || String(e);
+let gT, gpT;
+function gSoon() { clearTimeout(gT); gT = setTimeout(gPush, 1500); }
+function gPullSoon() { clearTimeout(gpT); gpT = setTimeout(() => gPull(false), 800); }
+function setG(m) { G.msg = m; if (!$('settings').hidden) renderG(); }
+function monthRange() {
+  const v = parseYmd(S.mode === 'month' && S.base ? S.base : S.view), first = new Date(v.getFullYear(), v.getMonth(), 1);
+  const a = new Date(first.getFullYear(), first.getMonth(), 1 - first.getDay() - 7);
+  const b = new Date(first.getFullYear(), first.getMonth() + 1 + (S.mode === 'month' ? S.extra : 0), 14);
+  return [ymd(a), ymd(b)];
+}
+function evDate(x) {
+  if (x.start?.date) {
+    const s = x.start.date, e = x.end?.date ? shift(x.end.date, -1) : s;
+    return { date: s, endDate: e > s ? e : null, start: null, end: null };
+  }
+  const sd = new Date(x.start?.dateTime), ed = new Date(x.end?.dateTime || x.start?.dateTime);
+  if (isNaN(sd)) return null;
+  const s = ymd(sd), e = ymd(new Date(Math.max(sd.getTime(), ed.getTime() - 1)));
+  return { date: s, endDate: e > s ? e : null, start: pad(sd.getHours()) + ':' + pad(sd.getMinutes()), end: e === s && !isNaN(ed) ? pad(ed.getHours()) + ':' + pad(ed.getMinutes()) : null };
+}
+const hashId = t => { let h = 5381; for (const ch of String(t)) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0; return h.toString(36); };
+function calProject(c, i) {
+  let p = projects().find(x => x.ext?.gcalCalId === c.id);
+  if (!p) {
+    const name = String(c.summary || '日曆').replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '').trim().slice(0, 40) || '日曆';
+    p = { id: 'gc-' + hashId(c.id), kind: 'project', name, color: c.id === 'primary' || /@gmail\.com$/.test(c.id) ? '#4a8fcf' : PALETTE[(projects().length) % PALETTE.length], order: 100 + i, source: 'gcal', ext: { gcalCalId: c.id } };
+    put(p, true, true);
+  }
+  return p;
+}
+// Google「收件匣」日曆＝手機捷徑「記一下」的中轉信箱：讀進來、解析、刪掉
+const isInboxCal = c => /^\s*(收件匣|收件夾|記一下)\s*$/.test(c.summary || '');
+let inboxBusy = false;
+async function gInbox() {
+  const c = G.cals.find(isInboxCal);
+  if (!G.mcp || !c || inboxBusy) return;
+  inboxBusy = true;
+  try {
+    const done = new Set(ls.get('cal.gInDone', []));
+    const r = await gcall('list_events', { calendarId: c.id, startTime: shift(todayStr(), -60) + 'T00:00:00', endTime: shift(todayStr(), 3) + 'T00:00:00', pageSize: 250 });
+    let n = 0, last = null;
+    for (const ev of (r?.events || [])) {
+      if (!ev?.id || ev.status === 'cancelled') continue;
+      if (!done.has(ev.id)) {
+        const text = String(ev.summary || '').trim();
+        if (text) {
+          const d = evDate(ev)?.date || todayStr();
+          const now = d === todayStr() ? new Date() : new Date(d + 'T12:00:00');
+          const p = parseInput(text, now);
+          const it = { id: uid(), kind: kindOf(p), title: p.title || text, notes: String(ev.description || '').replace(/<[^>]+>/g, ' ').trim().slice(0, 3000),
+            projectId: p.proj.id, date: p.date, start: p.start, end: p.end, done: false, doneAt: null, source: 'quick', ext: null, createdAt: Date.now() };
+          put(it); n++; last = it;
+        }
+        done.add(ev.id); ls.set('cal.gInDone', [...done].slice(-300));
+      }
+      try { await gcall('delete_event', { eventId: ev.id, calendarId: c.id, notificationLevel: 'NONE' }); } catch (e) { console.warn('收件匣刪除失敗', e); }
+    }
+    if (n) { saveLocal(); render(); toast(n === 1 ? `從手機記下：${last.title}` : `從手機收進 ${n} 件事`); gPush(); }
+  } catch (e) { console.warn('讀取收件匣失敗', e); }
+  finally { inboxBusy = false; }
+}
+async function gPull(force) {
+  if (!G.mcp || G.busy) return;
+  const [a, b] = monthRange();
+  const key = a + b;
+  if (G.cals.length) gInbox();
+  if (!force && Date.now() - (G.pulled.get(key) || 0) < 10 * 60000) return;
+  G.busy = true; setG('正在讀取 Google 行事曆…');
+  try {
+    if (!G.cals.length || force) {
+      const r = await gcall('list_calendars', { pageSize: 250 });
+      G.cals = (r?.calendars || []).map(c => ({ id: c.id, summary: c.summary || c.id, primary: /@gmail\.com$|^primary$/.test(c.id) }));
+      if (!ls.get('cal.gOffSet', false)) { G.cals.filter(c => /辦公日曆/.test(c.summary)).forEach(c => G.off.add(c.id)); ls.set('cal.gOff', [...G.off]); ls.set('cal.gOffSet', true); }
+      ls.set('cal.gCals', G.cals);
+    }
+    const byG = new Map();
+    for (const x of S.items.values()) if (x.ext?.gcalId) byG.set(x.ext.gcalId, x);
+    let n = 0;
+    for (const [i, c] of G.cals.entries()) {
+      if (G.off.has(c.id) || isInboxCal(c)) continue;
+      const proj = calProject(c, i);
+      const seen = new Set();
+      let token = null, pages = 0;
+      do {
+        const r = await gcall('list_events', { calendarId: c.id, startTime: a + 'T00:00:00', endTime: b + 'T00:00:00', pageSize: 250, orderBy: 'startTime', ...(token ? { pageToken: token } : {}) });
+        for (const ev of (r?.events || [])) {
+          if (!ev?.id || ev.status === 'cancelled') continue;
+          seen.add(ev.id);
+          const d = evDate(ev); if (!d) continue;
+          const old = byG.get(ev.id);
+          if (old && old.source !== 'gcal') continue; // 這是 App 自己備份上去的，不重複
+          if (old?.gNeed) continue; // 本機還有沒推上去的修改
+          const nx = { ...(old || { id: 'gce-' + String(ev.id).replace(/[^A-Za-z0-9_\-.~:@+]/g, '').slice(0, 150), createdAt: Date.now() }),
+            kind: 'event', title: String(ev.summary || '（無標題）').slice(0, 300), notes: String(ev.description || '').replace(/<[^>]+>/g, ' ').slice(0, 3000),
+            projectId: proj.id, ...d, done: false, source: 'gcal', ext: { gcalId: ev.id, gcalCal: c.id } };
+          if (!old || G_FIELDS.some(f => (old[f] ?? null) !== (nx[f] ?? null))) { put(nx, true, true); n++; }
+        }
+        token = r?.nextPageToken || null;
+      } while (token && ++pages < 5);
+      for (const x of [...S.items.values()]) {
+        if (x.source === 'gcal' && x.ext?.gcalCal === c.id && !x.gNeed && x.date >= a && x.date < b && !seen.has(x.ext.gcalId)) { del(x.id, true); n++; }
+      }
+    }
+    G.pulled.set(key, Date.now());
+    saveLocal(); render();
+    setTimeout(gInbox, 0);
+    setG(`已同步，${new Date().toTimeString().slice(0, 5)} 更新${n ? `（${n} 項有變動）` : ''}`);
+  } catch (e) {
+    console.warn('讀取 Google 行事曆失敗', e);
+    setG(e.status === 401 ? '需要重新登入 Google。' : '讀取 Google 行事曆失敗：' + errText(e));
+  } finally { G.busy = false; }
+}
+function gTimes(x) {
+  if (!x.start) return { allDay: true, startTime: x.date + 'T00:00:00', endTime: shift(x.endDate || x.date, 1) + 'T00:00:00' };
+  const s = toMin(x.start), e = x.end ? toMin(x.end) : s + (x.kind === 'event' ? 60 : 30);
+  const ed = x.endDate || x.date;
+  return { startTime: `${x.date}T${x.start}:00`, endTime: (e > s || ed > x.date) ? `${ed}T${fromMin(Math.min(e, 1439))}:00` : `${x.date}T${fromMin(Math.min(s + 30, 1439))}:00` };
+}
+let pushing = false;
+async function gPush() {
+  if (!G.mcp || pushing) return;
+  pushing = true;
+  try {
+    const dq = ls.get('cal.gDel', []);
+    while (dq.length) {
+      const d = dq[0];
+      try { await gcall('delete_event', { eventId: d.id, ...(d.cal ? { calendarId: d.cal } : {}), notificationLevel: 'NONE' }); }
+      catch (e) { if (!/tool_error/.test(errText(e))) throw e; }
+      dq.shift(); ls.set('cal.gDel', dq);
+    }
+    for (const x of [...S.items.values()].filter(y => y.gNeed)) {
+      const cur = S.items.get(x.id); if (!cur || !cur.gNeed) continue;
+      const ext = { ...(cur.ext || {}) };
+      const pj = projOf(cur.projectId);
+      const cal = pj.ext?.gcalCalId || (G.target !== 'primary' ? G.target : null);
+      if (!cur.date || !gPushable(cur)) {
+        if (ext.gcalId) { try { await gcall('delete_event', { eventId: ext.gcalId, ...(ext.gcalCal ? { calendarId: ext.gcalCal } : {}), notificationLevel: 'NONE' }); } catch (e) { if (!/tool_error/.test(errText(e))) throw e; } delete ext.gcalId; delete ext.gcalCal; }
+        put({ ...cur, gNeed: false, ext }, true, true); continue;
+      }
+      if (ext.gcalId && (ext.gcalCal || null) !== (cal || null)) {
+        try { await gcall('delete_event', { eventId: ext.gcalId, ...(ext.gcalCal ? { calendarId: ext.gcalCal } : {}), notificationLevel: 'NONE' }); } catch (e) { if (!/tool_error/.test(errText(e))) throw e; }
+        delete ext.gcalId;
+      }
+      const par = parentOf(cur);
+      const summary = (cur.kind !== 'event' && cur.done ? '✓ ' : '') + (par ? par.title + '・' : '') + cur.title;
+      const body = { summary, ...gTimes(cur), ...(cal ? { calendarId: cal } : {}), notificationLevel: 'NONE' };
+      if (cur.notes) body.description = cur.notes;
+      let id = ext.gcalId;
+      if (id) {
+        try { await gcall('update_event', { eventId: id, ...body, allDay: !cur.start }); }
+        catch (e) { if (!/tool_error/.test(errText(e))) throw e; id = null; }
+      }
+      if (!id) {
+        const r = await gcall('create_event', body);
+        id = r?.id || r?.event?.id || r?.eventId || null;
+        if (!id) { // 回傳格式不同時，用標題和日期找回剛建立的那筆
+          const f = await gcall('list_events', { ...(cal ? { calendarId: cal } : {}), fullText: summary, startTime: cur.date + 'T00:00:00', endTime: shift(cur.endDate || cur.date, 1) + 'T00:00:00', pageSize: 20 });
+          id = (f?.events || []).filter(ev => ev.summary === summary).map(ev => ev.id).pop() || null;
+        }
+      }
+      const after = S.items.get(x.id);
+      if (after) put({ ...after, gNeed: after.updatedAt > cur.updatedAt ? after.gNeed : false, ext: { ...(after.ext || {}), gcalId: id, gcalCal: cal } }, true, true);
+    }
+    saveLocal(); render();
+  } catch (e) {
+    console.warn('寫入 Google 行事曆失敗', e);
+    setG('備份到 Google 行事曆失敗，稍後再試：' + errText(e));
+  } finally { pushing = false; }
+}
+function renderG() {
+  const box = $('gBox'); if (!box) return;
+  if (!G.mcp) { box.innerHTML = '<div class="note">還沒登入 Google。<button class="sm" id="gLogin">用 Google 登入</button></div>'; $('gLogin').onclick = () => signIn(false); return; }
+  box.innerHTML = `<div class="gstat">${esc(G.msg || '尚未同步')}</div>
+    <div class="glist">${G.cals.filter(c => !isInboxCal(c)).map(c => `<label><input type="checkbox" data-gcal="${esc(c.id)}" ${G.off.has(c.id) ? '' : 'checked'}> ${esc(c.summary)}</label>`).join('')}</div>
+    <div class="fld" style="margin-top:10px"><span>在這裡新增的事項，備份到哪個 Google 日曆</span><select id="gTarget"><option value="primary">主要日曆</option>${G.cals.filter(c => !/holiday|辦公日曆/.test(c.id + c.summary) && !isInboxCal(c)).map(c => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('')}</select></div>
+    <div class="acts"><button class="btn pri" id="gNow">立即同步</button></div>`;
+  $('gTarget').value = G.target;
+}
+document.addEventListener('change', e => {
+  const c = e.target.closest?.('[data-gcal]');
+  if (c) {
+    const id = c.dataset.gcal;
+    if (c.checked) G.off.delete(id);
+    else { G.off.add(id); for (const x of [...S.items.values()]) if (x.source === 'gcal' && x.ext?.gcalCal === id) del(x.id, true); }
+    ls.set('cal.gOff', [...G.off]); G.pulled.clear(); gPullSoon();
+  }
+  if (e.target.id === 'gTarget') { G.target = e.target.value; ls.set('cal.gTarget', G.target); }
+});
+document.addEventListener('click', e => { if (e.target.id === 'gNow') { G.pulled.clear(); gPull(true).then(gPush); } });
+async function initGoogle() {
+  if (!authOk()) { renderG(); return; }
+  G.mcp = true;
+  if (!ls.get('cal.gBackfill', false)) {
+    const from = shift(todayStr(), -7);
+    for (const x of [...S.items.values()]) if (gPushable(x) && x.source !== 'gcal' && x.date && x.date >= from && !x.ext?.gcalId) put({ ...x, gNeed: true }, true, true);
+    ls.set('cal.gBackfill', true); saveLocal();
+  }
+  await gPull(true); await gPush();
+  setInterval(() => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } }, 5 * 60000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } });
+}
+
+// ───────── 舊資料：第一版的 calendarId 轉成專案 ─────────
+function migrate() {
+  const all = [...S.items.values()];
+  let n = 0;
+  for (const x of all) {
+    if ((x.kind === 'task' || x.kind === 'event') && !x.projectId) { put({ ...x, projectId: 'p-todo' }, true); n++; }
+    const m = !x.parentId && typeof x.notes === 'string' && x.notes.match(/^「(.+)」的子工作$/);
+    if (m) {
+      const par = all.find(y => y.id !== x.id && y.title === m[1] && !y.parentId && y.projectId === x.projectId && (y.kind === 'task'));
+      if (par) { const pre = m[1] + '・'; put({ ...x, parentId: par.id, notes: '', title: x.title.startsWith(pre) ? x.title.slice(pre.length) : x.title }, true); n++; }
+    }
+  }
+  if (n) { saveLocal(); render(); }
+}
+
+// ───────── 啟動 ─────────
+let wasNarrow = narrow();
+addEventListener('resize', () => { if (narrow() !== wasNarrow) { wasNarrow = narrow(); render(); } });
+const hot = null;
+hot?.snapshot?.(() => ({ draft: cap.value, view: S.view, mode: S.mode, tab: S.tab, edit: editing && !$('edit').hidden ? { id: editing, v: editValues() } : null }));
+function start(data) {
+  data = data || {};
+  if (data.draft) cap.value = data.draft;
+  if (data.view) S.view = data.view;
+  if (data.mode) S.mode = data.mode;
+  if (data.tab) S.tab = data.tab;
+  migrate(); render(); preview(); setSync();
+  if (data.edit?.id) openEdit(data.edit.id, data.edit.v);
+  if (!data.view) requestAnimationFrame(scrollToToday);
+  initCloud().then(initGoogle); initDesktop(); initDictation();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
+
+// keep sticky weekday row right under the header
+{ const hd = document.querySelector('header'); const setH = () => document.documentElement.style.setProperty('--hh', hd.offsetHeight + 'px'); setH(); new ResizeObserver(setH).observe(hd); }
+
+// collapse / expand inbox column on desktop
+{ const b = $('inbTog'); const set = off => { document.body.classList.toggle('inbOff', off); b.setAttribute('aria-pressed', String(!off)); b.setAttribute('aria-label', off ? '展開收件匣' : '收合收件匣'); localStorage.setItem('cal.inbOff', off ? '1' : ''); };
+  set(localStorage.getItem('cal.inbOff') === '1');
+  b.addEventListener('click', () => { set(!document.body.classList.contains('inbOff')); if (S.mode === 'month' || !S.mode) render(); }); }
+
+
+}
+
+// ───────── 從舊版搬資料、登出 ─────────
+document.addEventListener('click', e => {
+  if (e.target.id === 'mvGo') {
+    let arr;
+    try { arr = JSON.parse($('mvIn').value.trim()); } catch { toast('貼上的內容看不懂，請再複製一次'); return; }
+    if (!Array.isArray(arr)) arr = arr?.items || [];
+    let n = 0;
+    for (const x of arr) {
+      if (!x || !x.id || !x.kind || (x.source === 'gcal' && x.kind !== 'project')) continue;
+      const cur = S.items.get(x.id);
+      if (cur && (cur.updatedAt || 0) >= (x.updatedAt || 0)) continue;
+      const { gNeed, ...rest } = x;
+      put({ ...rest }, true, true); n++;
+    }
+    saveLocal(); render(); $('mvIn').value = '';
+    toast(n ? `搬進 ${n} 筆` : '沒有需要搬的資料');
+  }
+  if (e.target.id === 'signOut') {
+    if (AUTH.token) fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(AUTH.token), { method: 'POST' }).catch(() => {});
+    AUTH.token = null; ls.set('g.tok', null); ls.set('g.everIn', false); G.mcp = null; setSync('login'); renderG(); toast('已登出 Google');
+  }
+});

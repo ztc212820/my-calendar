@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的行事曆</title>
+<meta name="theme-color" content="#fbfbfa">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="行事曆">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&family=Inter:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-tab="cal" data-mode="month">
+<header>
+  <div class="top">
+    <div class="bar">
+      <div class="title">
+        <h1 id="hTitle" class="serif"></h1>
+        <span id="sync" class="st">準備中…</span>
+      </div>
+      <div class="nav">
+        <button class="ib" id="inbTog" aria-label="收合收件匣" aria-pressed="true" title="收件匣"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+        <button class="ib" id="prev" aria-label="上一個"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button class="pill" id="goToday">今天</button>
+        <button class="ib" id="next" aria-label="下一個"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+        <div class="seg2" role="tablist" aria-label="檢視">
+          <button role="tab" id="mMonth" aria-selected="true">月</button>
+          <button role="tab" id="mDay" aria-selected="false">日</button>
+        </div>
+        <button class="ib" id="setBtn" aria-label="設定"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
+      </div>
+    </div>
+    <form class="cap" id="capForm" autocomplete="off">
+      <svg class="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      <input id="cap" enterkeyhint="done" placeholder="新增事項… 例如：明天下午三點回電給王先生  #專案" aria-label="快速新增">
+      <button type="button" class="mic" id="mic" hidden aria-label="用說的"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button class="go" type="submit">加入</button>
+    </form>
+    <div class="pv" id="pv"></div>
+  </div>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tabCal" aria-selected="true">行事曆</button>
+    <button role="tab" id="tabInbox" aria-selected="false">收件匣 <span id="inboxCount" class="num"></span></button>
+  </div>
+</header>
+
+<main>
+  <aside id="inboxPane" aria-label="收件匣">
+    <div class="ah"><h2 class="serif">收件匣</h2><button class="sm" id="addProj">＋ 專案</button></div>
+    <p class="tip">把待辦拖到月曆上的日期就排好了；拖到另一項上面就變成它的子工作。</p>
+    <div id="projList"></div>
+  </aside>
+
+  <section id="calPane" aria-label="行事曆">
+    <div id="stripWrap"><div class="cap2">收件匣・按住拖到日期上</div><div class="strip" id="strip"></div></div>
+    <div id="monthView">
+      <div class="wk" id="wkHead"></div>
+      <div class="grid" id="grid"></div>
+      <div class="mlist" id="mlist"></div>
+    </div>
+    <div id="dayView" hidden>
+      <div class="dhead"><b id="dTitle" class="serif"></b><span id="dSub"></span></div>
+      <div id="lateWrap"><div class="cap2 late">逾期未完成 <button class="sm" id="moveLate">全部移到今天</button></div><div class="zone" id="lateZone"></div></div>
+      <div class="cap2">整天／未排時間</div>
+      <div class="zone" id="allZone" data-drop="allday"></div>
+      <div class="tl" id="tl"></div>
+    </div>
+  </section>
+</main>
+
+<div class="sheet" id="edit" hidden>
+  <div role="dialog" aria-modal="true" aria-labelledby="eHead">
+    <h3 id="eHead" class="serif">編輯</h3>
+    <div class="fld"><span>標題</span><input id="eTitle"></div>
+    <div class="seg" role="radiogroup" aria-label="類型">
+      <label><input type="radio" name="eKind" id="eKindTask" value="task"><span>待辦</span></label>
+      <label><input type="radio" name="eKind" id="eKindEvent" value="event"><span>行程</span></label>
+    </div>
+    <div class="row">
+      <div class="fld"><span>日期</span><input type="date" id="eDate"></div>
+      <div class="fld"><span>開始</span><input type="time" id="eStart" step="300"></div>
+      <div class="fld"><span>結束</span><input type="time" id="eEnd" step="300"></div>
+    </div>
+    <div class="fld"><span>專案</span><select id="eProj"></select></div>
+    <div class="fld" id="eParentWrap"><span>上層工作（大項）</span><select id="eParent"></select></div>
+    <div class="fld"><span>備註</span><textarea id="eNotes" rows="3"></textarea></div>
+    <div class="fld" id="eKidsWrap"><span>子工作</span><div id="eKids" class="kidl"></div>
+      <div class="kidadd"><input id="eKidNew" placeholder="新增子工作，例如：週五 量尺寸"><button class="btn" id="eKidAdd" type="button">新增</button></div></div>
+    <div class="acts">
+      <button class="btn pri" id="eSave">儲存</button>
+      <button class="btn" id="eDone">標成完成</button>
+      <button class="btn" id="eToday">排到今天</button>
+      <button class="btn" id="eInbox">移回收件匣</button>
+      <span class="sp"></span>
+      <button class="btn warn" id="eDel">刪除</button>
+      <button class="btn" id="eClose">取消</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="settings" hidden>
+  <div role="dialog" aria-modal="true" aria-labelledby="sHead">
+    <h3 id="sHead" class="serif">專案與設定</h3>
+    <div id="projEdit"></div>
+    <div class="acts"><button class="btn" id="addProj2">＋ 新增專案</button></div>
+    <div class="fld" style="margin-top:14px"><span>快速新增時預設放進</span><select id="defProj"></select></div>
+
+    <h3 class="serif" style="margin-top:22px">Google 行事曆同步</h3>
+    <p class="tip">勾選的日曆會顯示在這裡；在這裡新增或修改的事項，也會自動備份到 Google 行事曆。</p>
+    <div id="gBox"></div>
+    <h3 class="serif" style="margin-top:22px">匯入 Google Tasks</h3>
+    <ol class="steps">
+      <li>到 <a href="https://takeout.google.com/" target="_blank" rel="noopener">takeout.google.com</a>，按「取消全選」，只勾「Tasks」。</li>
+      <li>按「下一步」→「建立匯出作業」，收到信後下載 zip 並解壓縮。</li>
+      <li>在這裡選裡面的 <b>Tasks.json</b>。每個 Google 清單會變成一個專案，重複匯入不會重複新增。</li>
+    </ol>
+    <div class="acts"><label class="btn pri file">選擇 Tasks.json<input type="file" id="gImport" accept=".json,application/json"></label><span id="gMsg" class="gmsg"></span></div>
+
+    <h3 class="serif" style="margin-top:22px">在手機與電腦上使用</h3>
+    <div id="deskBox" class="note"></div>
+    <div class="note">iPhone：用 Safari 打開這個頁面，按「分享」→「加入主畫面」。資料會跟電腦同步。</div>
+    <h3 class="serif" style="margin-top:22px">從舊版（Claude 裡的行事曆）搬資料</h3>
+    <div class="note">在舊版的設定按「複製全部資料」，再回到這裡貼上，按「匯入」。</div>
+    <textarea id="mvIn" rows="3" placeholder="把舊版複製的資料貼在這裡" style="width:100%"></textarea>
+    <div class="acts"><button class="btn" id="mvGo">匯入</button></div>
+    <div class="note"><button class="sm" id="signOut">登出 Google</button></div>
+    <div class="note">在電腦上按 <b>/</b> 或 <b>Ctrl+K</b> 直接跳到輸入框；輸入時加 <b>#專案名</b> 就會放進那個專案。</div>
+    <div class="acts"><span class="sp"></span><button class="btn pri" id="sClose">完成</button></div>
+  </div>
+</div>
+
+<div id="toast" hidden role="status"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
+
+<script src="config.js"></script>
+<script src="parser.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
