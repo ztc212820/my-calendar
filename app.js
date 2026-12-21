@@ -270,12 +270,12 @@ function renderInbox(all) {
   $('inboxCount').textContent = undated.length || '';
   const def = projOf(S.defProj).id;
   $('projList').innerHTML = projects().filter(p => !S.hidden.has(p.id)).map(p => {
-    const inP = all.filter(x => projOf(x.projectId).id === p.id && !x.done);
+    const inP = all.filter(x => projOf(x.projectId).id === p.id && (x.parentId && S.items.get(x.parentId) ? !S.items.get(x.parentId).done : !x.done));  // 打勾的細項留著（劃掉），等大項打勾才一起收起來
     const ids = new Set(inP.map(x => x.id));
     const kidsU = id => inP.filter(x => x.parentId === id).sort((a, b) => (a.date || '9') < (b.date || '9') ? -1 : (a.date || '9') > (b.date || '9') ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
     const tops = inP.filter(x => !x.parentId || !ids.has(x.parentId)).filter(x => !x.date || kidsU(x.id).length)
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    const n = inP.filter(x => !x.date).length;
+    const n = inP.filter(x => !x.date && !x.done).length;
     const body = tops.map(x => {
       const ks = kidsU(x.id);
       return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true, showDate: true })).join('')}</div>` : '');
