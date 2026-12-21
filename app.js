@@ -279,9 +279,9 @@ function renderInbox(all) {
       return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true, showDate: true })).join('')}</div>` : '');
     }).join('');
     return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
-      <h4 data-tog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
+      <h4 data-tog="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
       <div class="zone" data-drop="p" data-p="${esc(p.id)}">${body || '<div class="empty">沒有待辦</div>'}</div>
-      <form class="padd" data-padd="${esc(p.id)}" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增到「${esc(p.name)}」" aria-label="新增到${esc(p.name)}" enterkeyhint="done"></form></div>`;
+      <form class="padd" data-padd="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增到「${esc(p.name)}」" aria-label="新增到${esc(p.name)}" enterkeyhint="done"></form></div>`;
   }).join('');
   $('strip').innerHTML = undated.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(x => card(x)).join('');
   $('stripWrap').hidden = !undated.length;
@@ -901,7 +901,19 @@ function applyDrop(id, t) {
     n.date = S.view; n.start = fromMin(s); n.end = dur > 0 ? fromMin(Math.min(s + dur, 23 * 60 + 59)) : null;
   } else if (t.type === 'd') { if (n.endDate) n.endDate = shift(n.endDate, Math.round((parseYmd(t.d) - parseYmd(n.date)) / 864e5)); n.date = t.d; }
   else if (t.type === 'allday') { n.date = S.view; n.start = n.end = null; }
-  else if (t.type === 'p') { n.date = n.start = n.end = null; if (n.projectId !== t.p) n.parentId = null; n.projectId = t.p; }
+  else if (t.type === 'p') {
+    if (n.projectId === t.p) { if (!n.parentId) n.date = n.start = n.end = n.endDate = null; n.parentId = null; }
+    else {
+      // 換專案：日期留著，子工作一起搬
+      n.parentId = null; n.projectId = t.p;
+      const kids = kidsOf(id).map(k => ({ ...k }));
+      if (kids.length) {
+        put(n, true); kids.forEach(k => put({ ...k, projectId: t.p }, true)); saveLocal(); render();
+        toast(`移到「${projOf(t.p).name}」（含 ${kids.length} 項子工作）`, '復原', () => { put(was, true); kids.forEach(k => put(k, true)); saveLocal(); render(); });
+        return;
+      }
+    }
+  }
   else if (t.type === 'k') {
     const par = S.items.get(t.k);
     if (!par || par.id === id || kidsOf(id).length || par.parentId) return render();
@@ -909,9 +921,9 @@ function applyDrop(id, t) {
     put(n); toast(`放到「${par.title}」底下`, '復原', () => put(was)); return;
   }
   else return render();
-  if (n.date === was.date && n.start === was.start && n.projectId === was.projectId && n.parentId === was.parentId) return render();
+  if (n.date === was.date && n.start === was.start && n.projectId === was.projectId && n.parentId === was.parentId && n.endDate === was.endDate) return render();
   put(n);
-  toast(n.date ? `移到 ${short(n.date)}${n.start ? ' ' + n.start : ''}` : `移到「${projOf(n.projectId).name}」`, '復原', () => put(was));
+  toast(n.projectId !== was.projectId || !n.date ? `移到「${projOf(n.projectId).name}」` : `移到 ${short(n.date)}${n.start ? ' ' + n.start : ''}`, '復原', () => put(was));
 }
 document.addEventListener('pointerdown', e => {
   if (e.pointerType !== 'mouse' || e.button !== 0) return;

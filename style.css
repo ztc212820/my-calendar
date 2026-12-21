@@ -380,3 +380,7 @@ body.resizing,body.resizing *{cursor:ew-resize!important;user-select:none}
 .rt .rtb:hover{background:var(--sunk)}
 @media (hover:none){.rt .rtb{opacity:.6}}
 .rt .t{white-space:normal;line-height:1.35;padding:6px 0}
+.proj>h4.over{background:var(--pri-soft);outline:2px dashed var(--pri);outline-offset:-2px}
+.proj>h4.over::before{content:"放到這個專案";order:9;font-size:12px;font-weight:500;color:var(--pri);margin-left:6px}
+.padd.over{border-color:var(--pri);background:var(--pri-soft)}
+body.dragging .proj .padd{border-color:var(--rule2)}
