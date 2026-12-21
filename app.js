@@ -255,6 +255,8 @@ function renderDaily() {
     <div class="rlist">${rs.map(r => `<div class="rt${r.doneOn === td ? ' done' : ''}" data-rt="${esc(r.id)}">
       <button class="chk" data-rtick aria-label="${r.doneOn === td ? '標成今天還沒做' : '今天做好了'}：${esc(r.title)}"></button>
       <span class="t" title="點一下改名字">${esc(r.title)}</span>
+      <button class="rtb${r.remind ? ' on' : ''}" data-rtime title="每天幾點提醒" aria-label="${r.remind ? `每天 ${esc(r.remind)} 提醒，點一下修改` : '設定每天幾點提醒'}">${r.remind ? esc(r.remind) : '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7"/><path d="M12 10v3l2 2M5 4L2 7M19 4l3 3"/></svg>'}</button>
+      <input type="time" class="rtm" value="${esc(r.remind || '')}" tabindex="-1" aria-hidden="true">
       <button class="px" data-rdel aria-label="不再每天提醒：${esc(r.title)}" title="不再每天提醒"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`).join('')}</div>
     <form class="padd" id="rAdd" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增每天要做的事" aria-label="新增每天要做的事" enterkeyhint="done"></form>`;
   $('daily').classList.toggle('left', left > 0);
@@ -441,10 +443,40 @@ $('daily').addEventListener('submit', e => {
   put(r); toast(`每天提醒「${v}」`, '復原', () => del(r.id));
   $('rAdd')?.querySelector('input')?.focus();
 });
+$('daily').addEventListener('change', e => {
+  if (!e.target.classList.contains('rtm')) return;
+  const r = S.items.get(e.target.closest('[data-rt]')?.dataset.rt); if (!r) return;
+  const prev = { ...r }, v = e.target.value || null;
+  put({ ...r, remind: v }); askNotify();
+  toast(v ? `每天 ${v} 提醒「${r.title}」` : `「${r.title}」不提醒`, '復原', () => put(prev));
+});
+// 提醒：時間到了還沒打勾 → 跳通知（App 開著才會跳）
+function askNotify() { if ('Notification' in window && Notification.permission === 'default' && routines().some(r => r.remind)) Notification.requestPermission().catch(() => {}); }
+document.addEventListener('click', askNotify, { once: true });
+function checkRemind() {
+  const td = todayStr(), now = new Date(), hm = pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const sent = ls.get('cal.rSent', {});
+  for (const r of routines()) {
+    if (!r.remind || r.doneOn === td || sent[r.id] === td || hm < r.remind) continue;
+    sent[r.id] = td; ls.set('cal.rSent', sent);
+    toast(`⏰ ${r.title}`, '做好了', () => put({ ...S.items.get(r.id), doneOn: todayStr() }));
+    try { if (Notification.permission === 'granted') { const n = new Notification('每天要做', { body: r.title, tag: r.id, requireInteraction: true }); n.onclick = () => { focus(); n.close(); }; } } catch {}
+  }
+}
+setInterval(checkRemind, 30000); setTimeout(checkRemind, 3000);
+// 2026-12-21 Eden：三項合成一項，每天 16:30 提醒
+if (!ls.get('cal.rMerge1', false)) {
+  setTimeout(() => {
+    for (const id of ['r-mat', 'r-up']) if (S.items.has(id)) del(id);
+    const r = S.items.get('r-ask') || { id: 'r-ask', kind: 'routine', order: 0, doneOn: null, createdAt: Date.now() };
+    put({ ...r, title: '要施工照片／申請下料／上傳施工照片', remind: '16:30' });
+    ls.set('cal.rMerge1', true);
+  }, 0);
+}
 // 第一次：放進 Eden 每天的三件事（固定 id，兩台裝置不會重複）
 if (!ls.get('cal.rSeed', false)) {
-  [['r-ask', '要施工照片'], ['r-mat', '申請下料'], ['r-up', '上傳施工照片']].forEach(([id, title], i) => {
-    if (!S.items.has(id) && !S.tomb.has(id)) put({ id, kind: 'routine', title, order: i, doneOn: null, createdAt: Date.now() }, true);
+  [['r-ask', '要施工照片／申請下料／上傳施工照片']].forEach(([id, title], i) => {
+    if (!S.items.has(id) && !S.tomb.has(id)) put({ id, kind: 'routine', title, order: i, remind: '16:30', doneOn: null, createdAt: Date.now() }, true);
   });
   ls.set('cal.rSeed', true); saveLocal();
 }
@@ -598,6 +630,9 @@ document.addEventListener('click', e => {
     const prev = { ...r };
     if (e.target.closest('[data-rdel]')) {
       del(r.id); toast(`「${r.title}」不再每天提醒`, '復原', () => put(prev));
+    } else if (e.target.closest('[data-rtime]')) {
+      const tm = rt.querySelector('.rtm');
+      try { tm.showPicker(); } catch { tm.focus(); }
     } else if (e.target.closest('.t') && !e.target.closest('input')) {
       const t = rt.querySelector('.t');
       t.innerHTML = `<input class="rin" value="${esc(r.title)}" aria-label="改名字" enterkeyhint="done">`;

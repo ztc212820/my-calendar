@@ -371,3 +371,12 @@ body.resizing,body.resizing *{cursor:ew-resize!important;user-select:none}
 .rt .t{cursor:text}
 .rt .rin{width:100%;font:inherit;font-size:14px;border:1px solid var(--rule2);border-radius:6px;padding:4px 6px;background:var(--surface);color:var(--ink);outline:0}
 .rt .rin:focus{border-color:var(--pri)}
+.rt{position:relative}
+.rt .rtm{position:absolute;right:36px;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;pointer-events:none}
+.rt .rtb{flex:none;min-width:28px;height:28px;padding:0 6px;border-radius:7px;font-size:12.5px;font-weight:600;color:var(--faint);display:grid;place-items:center;opacity:0}
+.rt .rtb svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.rt:hover .rtb,.rt .rtb:focus,.rt .rtb.on{opacity:1}
+.rt .rtb.on{color:var(--pri);background:var(--pri-soft)}
+.rt .rtb:hover{background:var(--sunk)}
+@media (hover:none){.rt .rtb{opacity:.6}}
+.rt .t{white-space:normal;line-height:1.35;padding:6px 0}
