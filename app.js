@@ -1003,7 +1003,8 @@ function newProject(name) {
   return p;
 }
 function renderSettings() {
-  $('projEdit').innerHTML = projects().map(p => `<div class="prow" data-proj="${esc(p.id)}">
+  $('projEdit').innerHTML = projects().map((p, i, all) => `<div class="prow" data-proj="${esc(p.id)}">
+    <span class="pord"><button class="ib2" data-pmove="-1" aria-label="「${esc(p.name)}」往上" ${i === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button><button class="ib2" data-pmove="1" aria-label="「${esc(p.name)}」往下" ${i === all.length - 1 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></span>
     <input type="color" value="${okColor(p.color)}" aria-label="顏色">
     <input type="text" value="${esc(p.name)}" aria-label="名稱">
     <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
@@ -1013,6 +1014,18 @@ function renderSettings() {
   renderDesk(); renderG();
 }
 const saveProj = (id, patch) => { const p = projects().find(x => x.id === id); if (p) put({ ...p, ...patch }); };
+$('projEdit').addEventListener('click', e => {
+  const b = e.target.closest('[data-pmove]'); if (!b) return;
+  const id = b.closest('[data-proj]').dataset.proj, dir = +b.dataset.pmove;
+  const list = projects(), i = list.findIndex(p => p.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  const before = list.map(p => ({ ...p }));
+  [list[i], list[j]] = [list[j], list[i]];
+  list.forEach((p, k) => { if (p.order !== k) put({ ...p, order: k }, true); });
+  saveLocal(); render(); renderSettings();
+  document.querySelector(`#projEdit [data-proj="${CSS.escape(id)}"] [data-pmove="${dir}"]`)?.focus();
+  toast('已調整專案順序', '復原', () => { before.forEach(p => put(p, true)); saveLocal(); render(); if (!$('settings').hidden) renderSettings(); });
+});
 $('projEdit').addEventListener('change', e => {
   const row = e.target.closest('[data-proj]'); if (!row) return;
   const id = row.dataset.proj;
