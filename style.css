@@ -390,3 +390,4 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .ib2:hover:not(:disabled){background:var(--sunk);color:var(--ink)}
 .ib2:disabled{opacity:.25;cursor:default}
 .ib2 svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.proj>.padd{margin:0 3px 4px}

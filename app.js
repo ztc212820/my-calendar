@@ -280,8 +280,9 @@ function renderInbox(all) {
     }).join('');
     return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
       <h4 data-tog="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
+      <form class="padd" data-padd="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增到「${esc(p.name)}」" aria-label="新增到${esc(p.name)}" enterkeyhint="done"></form>
       <div class="zone" data-drop="p" data-p="${esc(p.id)}">${body || '<div class="empty">沒有待辦</div>'}</div>
-      <form class="padd" data-padd="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增到「${esc(p.name)}」" aria-label="新增到${esc(p.name)}" enterkeyhint="done"></form></div>`;
+</div>`;
   }).join('');
   $('strip').innerHTML = undated.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(x => card(x)).join('');
   $('stripWrap').hidden = !undated.length;
