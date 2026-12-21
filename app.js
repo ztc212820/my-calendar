@@ -270,13 +270,13 @@ function renderInbox(all) {
   $('projList').innerHTML = projects().filter(p => !S.hidden.has(p.id)).map(p => {
     const inP = all.filter(x => projOf(x.projectId).id === p.id && !x.done);
     const ids = new Set(inP.map(x => x.id));
-    const kidsU = id => inP.filter(x => x.parentId === id && !x.date).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const kidsU = id => inP.filter(x => x.parentId === id).sort((a, b) => (a.date || '9') < (b.date || '9') ? -1 : (a.date || '9') > (b.date || '9') ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
     const tops = inP.filter(x => !x.parentId || !ids.has(x.parentId)).filter(x => !x.date || kidsU(x.id).length)
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const n = inP.filter(x => !x.date).length;
     const body = tops.map(x => {
       const ks = kidsU(x.id);
-      return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true })).join('')}</div>` : '');
+      return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true, showDate: true })).join('')}</div>` : '');
     }).join('');
     return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
       <h4 data-tog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
