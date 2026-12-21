@@ -246,7 +246,21 @@ function render() {
   if (S.mode === 'month') renderMonth(all); else renderDay(all);
 }
 
+// 每天要做：每天自動重來，不上日曆
+const routines = () => [...S.items.values()].filter(x => x.kind === 'routine').sort((a, b) => (a.order || 0) - (b.order || 0) || (a.createdAt || 0) - (b.createdAt || 0));
+function renderDaily() {
+  const td = todayStr(), rs = routines(), left = rs.filter(r => r.doneOn !== td).length;
+  $('daily').innerHTML = `<h4><span class="dt">每天要做</span><span class="n num">${rs.length ? (left ? `還有 ${left} 項` : '今天都做完了') : ''}</span></h4>
+    <div class="rlist">${rs.map(r => `<div class="rt${r.doneOn === td ? ' done' : ''}" data-rt="${esc(r.id)}">
+      <button class="chk" data-rtick aria-label="${r.doneOn === td ? '標成今天還沒做' : '今天做好了'}：${esc(r.title)}"></button>
+      <span class="t">${esc(r.title)}</span>
+      <button class="px" data-rdel aria-label="不再每天提醒：${esc(r.title)}" title="不再每天提醒"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`).join('')}</div>
+    <form class="padd" id="rAdd" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增每天要做的事" aria-label="新增每天要做的事" enterkeyhint="done"></form>`;
+  $('daily').classList.toggle('left', left > 0);
+  document.body.classList.toggle('rLeft', left > 0);
+}
 function renderInbox(all) {
+  renderDaily();
   const undated = all.filter(x => !x.date && !x.done);
   $('inboxCount').textContent = undated.length || '';
   const def = projOf(S.defProj).id;
@@ -418,6 +432,23 @@ function addQuick(inp = cap, force) {
   toast(p.date ? `已排到 ${short(p.date)}${p.start ? ' ' + p.start : ''}` : `已放進「${p.proj.name}」`, '復原', () => del(it.id));
 }
 $('capForm').addEventListener('submit', e => { e.preventDefault(); addQuick(); });
+$('daily').addEventListener('submit', e => {
+  if (e.target.id !== 'rAdd') return;
+  e.preventDefault();
+  const inp = e.target.querySelector('input'), v = inp.value.trim(); if (!v) return;
+  const r = { id: 'r-' + uid(), kind: 'routine', title: v, order: Date.now(), doneOn: null, createdAt: Date.now() };
+  put(r); toast(`每天提醒「${v}」`, '復原', () => del(r.id));
+  $('rAdd')?.querySelector('input')?.focus();
+});
+// 第一次：放進 Eden 每天的三件事（固定 id，兩台裝置不會重複）
+if (!ls.get('cal.rSeed', false)) {
+  [['r-ask', '要施工照片'], ['r-mat', '申請下料'], ['r-up', '上傳施工照片']].forEach(([id, title], i) => {
+    if (!S.items.has(id) && !S.tomb.has(id)) put({ id, kind: 'routine', title, order: i, doneOn: null, createdAt: Date.now() }, true);
+  });
+  ls.set('cal.rSeed', true); saveLocal();
+}
+// 過了午夜自動換新的一天
+{ let day = todayStr(); setInterval(() => { if (todayStr() !== day) { day = todayStr(); render(); } }, 60000); }
 $('capProj').addEventListener('change', () => { preview(); cap.focus(); });
 $('projList').addEventListener('submit', e => {
   const f = e.target.closest('[data-padd]'); if (!f) return;
@@ -560,6 +591,19 @@ function toggleDone(id) {
 }
 document.addEventListener('click', e => {
   if (justDragged) { justDragged = false; e.preventDefault(); return; }
+  const rt = e.target.closest('[data-rt]');
+  if (rt) {
+    const r = S.items.get(rt.dataset.rt); if (!r) return;
+    const prev = { ...r };
+    if (e.target.closest('[data-rdel]')) {
+      del(r.id); toast(`「${r.title}」不再每天提醒`, '復原', () => put(prev));
+    } else if (e.target.closest('[data-rtick]') || e.target.closest('.t')) {
+      const done = r.doneOn === todayStr();
+      put({ ...r, doneOn: done ? null : todayStr() });
+      toast(done ? `「${r.title}」標成還沒做` : `「${r.title}」今天做好了`, '復原', () => put(prev));
+    }
+    return;
+  }
   const pdel = e.target.closest('[data-pdel]');
   if (pdel) { delProject(pdel.dataset.pdel); return; }
   const tog = e.target.closest('[data-tog]');
@@ -1278,7 +1322,7 @@ function start(data) {
   if (data.edit?.id) openEdit(data.edit.id, data.edit.v);
   if (!data.view) requestAnimationFrame(scrollToToday);
   initCloud().then(initGoogle); initDesktop(); initDictation();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') { const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {}); navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) location.reload(); }); }
 }
 hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
 

@@ -339,3 +339,23 @@ form.cap .go{order:4}
 .padd input{flex:1;border:0;outline:0;background:none;font-size:14px;min-height:32px;padding:0;color:var(--ink)}
 .padd input::placeholder{color:var(--faint)}
 .proj.closed .padd{display:none}
+
+/* 每天要做 */
+#daily{margin:0 0 16px;padding:8px 8px 6px;border-radius:12px;background:var(--surface);border:1px solid var(--rule2);--c:var(--pri);--k:var(--pri)}
+#daily>h4{display:flex;align-items:center;gap:8px;margin:0 0 4px;font-size:14px;font-weight:700;min-height:28px;padding:0 4px}
+#daily>h4 .n{margin-left:auto;font-size:13px;font-weight:500;color:var(--muted)}
+#daily.left>h4 .n{color:var(--hot,#c0392b)}
+.rt{display:flex;align-items:center;gap:10px;min-height:36px;padding:0 4px 0 8px;border-radius:8px}
+.rt:hover{background:var(--sunk)}
+.rt .chk{margin-top:0}
+.rt .t{flex:1;font-size:14px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rt.done .t{color:var(--faint);text-decoration:line-through}
+.rt .px{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--faint);opacity:0}
+.rt:hover .px,.rt .px:focus{opacity:1}
+.rt .px:hover{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}
+.rt .px svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+@media (hover:none){.rt .px{opacity:.5}}
+/* 收合時提醒還有沒做完的 */
+body.rLeft #inbTog{position:relative}
+body.rLeft #inbTog::after{content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--hot,#c0392b)}
+body.rLeft #tabInbox::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--hot,#c0392b);margin-left:4px;vertical-align:middle}
