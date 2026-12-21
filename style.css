@@ -368,3 +368,6 @@ body.rLeft #tabInbox::after{content:"";display:inline-block;width:6px;height:6px
   .week .it:hover .rsz{background:color-mix(in srgb,currentColor 25%,transparent)}
 }
 body.resizing,body.resizing *{cursor:ew-resize!important;user-select:none}
+.rt .t{cursor:text}
+.rt .rin{width:100%;font:inherit;font-size:14px;border:1px solid var(--rule2);border-radius:6px;padding:4px 6px;background:var(--surface);color:var(--ink);outline:0}
+.rt .rin:focus{border-color:var(--pri)}

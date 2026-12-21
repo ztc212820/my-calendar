@@ -249,11 +249,12 @@ function render() {
 // 每天要做：每天自動重來，不上日曆
 const routines = () => [...S.items.values()].filter(x => x.kind === 'routine').sort((a, b) => (a.order || 0) - (b.order || 0) || (a.createdAt || 0) - (b.createdAt || 0));
 function renderDaily() {
+  if (document.activeElement?.classList.contains('rin')) return;
   const td = todayStr(), rs = routines(), left = rs.filter(r => r.doneOn !== td).length;
   $('daily').innerHTML = `<h4><span class="dt">每天要做</span><span class="n num">${rs.length ? (left ? `還有 ${left} 項` : '今天都做完了') : ''}</span></h4>
     <div class="rlist">${rs.map(r => `<div class="rt${r.doneOn === td ? ' done' : ''}" data-rt="${esc(r.id)}">
       <button class="chk" data-rtick aria-label="${r.doneOn === td ? '標成今天還沒做' : '今天做好了'}：${esc(r.title)}"></button>
-      <span class="t">${esc(r.title)}</span>
+      <span class="t" title="點一下改名字">${esc(r.title)}</span>
       <button class="px" data-rdel aria-label="不再每天提醒：${esc(r.title)}" title="不再每天提醒"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`).join('')}</div>
     <form class="padd" id="rAdd" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增每天要做的事" aria-label="新增每天要做的事" enterkeyhint="done"></form>`;
   $('daily').classList.toggle('left', left > 0);
@@ -597,7 +598,20 @@ document.addEventListener('click', e => {
     const prev = { ...r };
     if (e.target.closest('[data-rdel]')) {
       del(r.id); toast(`「${r.title}」不再每天提醒`, '復原', () => put(prev));
-    } else if (e.target.closest('[data-rtick]') || e.target.closest('.t')) {
+    } else if (e.target.closest('.t') && !e.target.closest('input')) {
+      const t = rt.querySelector('.t');
+      t.innerHTML = `<input class="rin" value="${esc(r.title)}" aria-label="改名字" enterkeyhint="done">`;
+      const inp = t.querySelector('input'); inp.focus(); inp.select();
+      let gone = false;
+      const finish = ok => {
+        if (gone) return; gone = true;
+        const v = inp.value.trim();
+        if (ok && v && v !== r.title) { put({ ...r, title: v }); toast(`改成「${v}」`, '復原', () => put(prev)); }
+        else { inp.blur(); renderDaily(); }
+      };
+      inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); finish(true); } if (ev.key === 'Escape') { ev.stopPropagation(); finish(false); } });
+      inp.addEventListener('blur', () => finish(true));
+    } else if (e.target.closest('[data-rtick]')) {
       const done = r.doneOn === todayStr();
       put({ ...r, doneOn: done ? null : todayStr() });
       toast(done ? `「${r.title}」標成還沒做` : `「${r.title}」今天做好了`, '復原', () => put(prev));
