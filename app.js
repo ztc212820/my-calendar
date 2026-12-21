@@ -72,6 +72,8 @@ function signIn(silent) {
   const st = uid(); sessionStorage.setItem('g.state', st);
   const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: location.origin + location.pathname, response_type: 'token', scope: SCOPES, state: st, include_granted_scopes: 'true' });
   if (silent) q.set('prompt', 'none');
+  // 同一個瀏覽器登了好幾個 Google 帳號時，指定上次用的那個，安靜登入才不會失敗
+  if (ls.get('g.hint', '')) q.set('login_hint', ls.get('g.hint', ''));
   location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
 }
 function needSignIn() {
@@ -1183,6 +1185,7 @@ function evBody(i) {
 async function gcall(tool, i = {}) {
   if (tool === 'list_calendars') {
     const r = await gapi(`${CAL}/users/me/calendarList?maxResults=250`);
+    const pr = (r?.items || []).find(c => c.primary && /@/.test(c.id)); if (pr) ls.set('g.hint', pr.id);
     return { calendars: (r?.items || []).map(c => ({ id: c.primary ? c.id : c.id, summary: c.summaryOverride || c.summary || c.id, primary: !!c.primary })) };
   }
   if (tool === 'list_events') {
@@ -1262,7 +1265,7 @@ async function gInbox() {
       }
       try { await gcall('delete_event', { eventId: ev.id, calendarId: c.id, notificationLevel: 'NONE' }); } catch (e) { console.warn('收件匣刪除失敗', e); }
     }
-    if (n) { saveLocal(); render(); toast(n === 1 ? `從手機記下：${last.title}` : `從手機收進 ${n} 件事`); gPush(); }
+    if (n) { saveLocal(); render(); toast(n === 1 ? `從手機記下：${last.title}（${last.date ? '排到 ' + short(last.date) + (last.start ? ' ' + last.start : '') : '放進「' + projOf(last.projectId).name + '」'}）` : `從手機收進 ${n} 件事`, '看一下', () => { if (last.date) { S.view = last.date; S.mode = 'month'; S.base = last.date.slice(0, 8) + '01'; render(); } }); gPush(); }
   } catch (e) { console.warn('讀取收件匣失敗', e); }
   finally { inboxBusy = false; }
 }
@@ -1404,6 +1407,7 @@ async function initGoogle() {
   }
   await gPull(true); await gPush();
   setInterval(() => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } }, 5 * 60000);
+  setInterval(() => { if (document.visibilityState === 'visible' && G.cals.length) gInbox(); }, 60000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } });
 }
 
