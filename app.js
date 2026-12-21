@@ -605,9 +605,9 @@ document.addEventListener('click', e => {
       let gone = false;
       const finish = ok => {
         if (gone) return; gone = true;
-        const v = inp.value.trim();
+        const v = inp.value.trim(); inp.blur();
         if (ok && v && v !== r.title) { put({ ...r, title: v }); toast(`改成「${v}」`, '復原', () => put(prev)); }
-        else { inp.blur(); renderDaily(); }
+        else renderDaily();
       };
       inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); finish(true); } if (ev.key === 'Escape') { ev.stopPropagation(); finish(false); } });
       inp.addEventListener('blur', () => finish(true));
