@@ -359,3 +359,12 @@ form.cap .go{order:4}
 body.rLeft #inbTog{position:relative}
 body.rLeft #inbTog::after{content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--hot,#c0392b)}
 body.rLeft #tabInbox::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--hot,#c0392b);margin-left:4px;vertical-align:middle}
+
+/* 拖右邊邊緣改天數（桌機月曆） */
+.week .it:not(.ghost){position:relative}
+.it .rsz{display:none}
+@media (min-width:900px) and (hover:hover){
+  .week .it .rsz{display:block;position:absolute;top:0;right:0;bottom:0;width:8px;cursor:ew-resize;border-radius:0 6px 6px 0}
+  .week .it:hover .rsz{background:color-mix(in srgb,currentColor 25%,transparent)}
+}
+body.resizing,body.resizing *{cursor:ew-resize!important;user-select:none}

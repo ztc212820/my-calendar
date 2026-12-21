@@ -227,7 +227,7 @@ function line(it, o = {}) {
   const ev = it.kind === 'event';
   return `<div class="it drag${ev ? ' event' : ''}${it.done ? ' done' : ''}${o.span ? ' span' : ''}${it.start && !o.span ? ' timed' : ''}${o.l ? ' cl' : ''}${o.r ? ' cr' : ''}" data-id="${esc(it.id)}" style="${o.style || ''}--c:${okColor(p.color)}" title="${esc((parentOf(it) ? parentOf(it).title + ' › ' : '') + it.title + (it.start ? '  ' + it.start + (it.end ? '–' + it.end : '') : '') + '　' + p.name)}">
     ${ev ? '' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
-    ${it.start ? `<span class="tm">${esc(it.start)}</span>` : ''}<span class="t">${parentOf(it) ? `<span class="par">${esc(parentOf(it).title)} ›</span> ` : ''}${esc(it.title)}</span></div>`;
+    ${it.start ? `<span class="tm">${esc(it.start)}</span>` : ''}<span class="t">${parentOf(it) ? `<span class="par">${esc(parentOf(it).title)} ›</span> ` : ''}${esc(it.title)}</span>${o.r ? '' : '<span class="rsz" title="拖曳改天數" aria-hidden="true"></span>'}</div>`;
 }
 
 function render() {
@@ -867,9 +867,35 @@ function applyDrop(id, t) {
 document.addEventListener('pointerdown', e => {
   if (e.pointerType !== 'mouse' || e.button !== 0) return;
   const c = e.target.closest('.drag');
-  if (!c || e.target.closest('button')) return;
+  if (!c || e.target.closest('button,.rsz')) return;
   press = { c, x: e.clientX, y: e.clientY };
 });
+// 桌機月曆：拖行程右邊邊緣，拉長／縮短天數（可復原）
+let rz = null;
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse' || e.button !== 0) return;
+  const h = e.target.closest('.week .rsz'); if (!h) return;
+  const it = S.items.get(h.closest('[data-id]')?.dataset.id); if (!it || !it.date) return;
+  e.preventDefault(); e.stopPropagation();
+  rz = { it: { ...it }, b: it.endDate || it.date };
+  document.body.classList.add('resizing'); selMark(it.date, rz.b);
+}, true);
+document.addEventListener('pointermove', e => {
+  if (!rz) return;
+  let d = cellDate(e.clientX, e.clientY); if (!d) return;
+  if (d < rz.it.date) d = rz.it.date;
+  if (d !== rz.b) { rz.b = d; selMark(rz.it.date, d); }
+}, true);
+document.addEventListener('pointerup', e => {
+  if (!rz) return;
+  const { it, b } = rz; rz = null;
+  document.body.classList.remove('resizing'); selMark();
+  justDragged = true; setTimeout(() => { justDragged = false; }, 400);
+  const end = b > it.date ? b : null;
+  if ((it.endDate || null) === end) return;
+  put({ ...it, endDate: end });
+  toast(end ? `改成 ${short(it.date)}–${short(end)}` : `改成只有 ${short(it.date)} 一天`, '復原', () => put(it));
+}, true);
 document.addEventListener('pointermove', e => {
   if (e.pointerType !== 'mouse') return;
   if (drag) { moveDrag(e.clientX, e.clientY); return; }
