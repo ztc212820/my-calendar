@@ -205,7 +205,7 @@ body.dragging #toast{display:none}
 .btn.file{position:relative;overflow:hidden;cursor:pointer}
 .btn.file input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .sp{flex:1}
-.prow{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:8px;align-items:center;margin-bottom:8px}
+.prow{display:grid;grid-template-columns:40px minmax(0,1fr) auto auto;gap:8px;align-items:center;margin-bottom:8px}
 .prow input[type=color]{width:40px;height:40px;border:0;padding:0;background:none;border-radius:8px;cursor:pointer}
 .prow input[type=text]{font-size:16px;background:var(--bg);border:1px solid var(--rule2);border-radius:10px;padding:8px 10px;min-height:42px;width:100%}
 .prow label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);min-height:42px}
@@ -384,3 +384,4 @@ body.resizing,body.resizing *{cursor:ew-resize!important;user-select:none}
 .proj>h4.over::before{content:"放到這個專案";order:9;font-size:12px;font-weight:500;color:var(--pri);margin-left:6px}
 .padd.over{border-color:var(--pri);background:var(--pri-soft)}
 body.dragging .proj .padd{border-color:var(--rule2)}
+.prow .pmerge{font-size:13px;border:1px solid var(--rule2);border-radius:8px;background:var(--bg);color:var(--ink);min-height:36px;max-width:110px}

@@ -487,6 +487,18 @@ $('projList').addEventListener('submit', e => {
   const f = e.target.closest('[data-padd]'); if (!f) return;
   e.preventDefault(); addQuick(f.querySelector('input'), f.dataset.padd);
 });
+// 把一個專案的事項全部搬到另一個專案（例如待辦清單併進同名工地的 Google 日曆），舊的隱藏（可復原）
+function mergeProject(from, to, quiet) {
+  const a = projects().find(x => x.id === from), b = projects().find(x => x.id === to); if (!a || !b || from === to) return 0;
+  const moved = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === from && !(x.source === 'gcal')).map(x => ({ ...x }));
+  moved.forEach(x => put({ ...x, projectId: to }, true));
+  const wasHidden = S.hidden.has(from);
+  S.hidden.add(from); ls.set('cal.hiddenP', [...S.hidden]); saveLocal(); render();
+  if (!quiet) toast(`「${a.name}」的 ${moved.length} 項併進「${b.name}」`, '復原', () => {
+    moved.forEach(x => put(x, true)); if (!wasHidden) S.hidden.delete(from); ls.set('cal.hiddenP', [...S.hidden]); saveLocal(); render();
+  });
+  return moved.length;
+}
 // 專案做完了：隱藏起來（設定裡可再打開），可復原
 function delProject(id) {
   const p = projects().find(x => x.id === id); if (!p || id === 'p-todo') return;
@@ -994,7 +1006,8 @@ function renderSettings() {
   $('projEdit').innerHTML = projects().map(p => `<div class="prow" data-proj="${esc(p.id)}">
     <input type="color" value="${okColor(p.color)}" aria-label="顏色">
     <input type="text" value="${esc(p.name)}" aria-label="名稱">
-    <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label></div>`).join('');
+    <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
+    ${p.id === 'p-todo' ? '' : `<select class="pmerge" aria-label="把「${esc(p.name)}」併入別的專案"><option value="">併入…</option>${projects().filter(q => q.id !== p.id).map(q => `<option value="${esc(q.id)}">${esc(q.name)}</option>`).join('')}</select>`}</div>`).join('');
   $('defProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   $('defProj').value = projOf(S.defProj).id;
   renderDesk(); renderG();
@@ -1003,6 +1016,7 @@ const saveProj = (id, patch) => { const p = projects().find(x => x.id === id); i
 $('projEdit').addEventListener('change', e => {
   const row = e.target.closest('[data-proj]'); if (!row) return;
   const id = row.dataset.proj;
+  if (e.target.classList.contains('pmerge')) { if (e.target.value) mergeProject(id, e.target.value); renderSettings(); return; }
   if (e.target.type === 'color') saveProj(id, { color: e.target.value });
   else if (e.target.type === 'text') { const n = e.target.value.trim(); if (n) saveProj(id, { name: n }); }
   else if (e.target.type === 'checkbox') { e.target.checked ? S.hidden.delete(id) : S.hidden.add(id); ls.set('cal.hiddenP', [...S.hidden]); render(); }
