@@ -438,6 +438,7 @@ function addQuick(inp = cap, force) {
   toast(p.date ? `已排到 ${short(p.date)}${p.start ? ' ' + p.start : ''}` : `已放進「${p.proj.name}」`, '復原', () => del(it.id));
 }
 $('capForm').addEventListener('submit', e => { e.preventDefault(); addQuick(); });
+$('reloadBtn').addEventListener('click', () => { $('reloadBtn').classList.add('spin'); saveLocal(); setTimeout(() => location.reload(), 150); });
 $('daily').addEventListener('submit', e => {
   if (e.target.id !== 'rAdd') return;
   e.preventDefault();
