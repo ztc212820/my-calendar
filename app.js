@@ -241,6 +241,7 @@ function render() {
   $('monthView').hidden = S.mode !== 'month';
   $('dayView').hidden = S.mode !== 'day';
   const all = tasks();
+  fillCapProj();
   renderInbox(all);
   if (S.mode === 'month') renderMonth(all); else renderDay(all);
 }
@@ -261,8 +262,9 @@ function renderInbox(all) {
       return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true })).join('')}</div>` : '');
     }).join('');
     return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
-      <h4 data-tog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i>${esc(p.name)}<span class="n num">${n || ''}</span></h4>
-      <div class="zone" data-drop="p" data-p="${esc(p.id)}">${body || '<div class="empty">沒有待辦</div>'}</div></div>`;
+      <h4 data-tog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
+      <div class="zone" data-drop="p" data-p="${esc(p.id)}">${body || '<div class="empty">沒有待辦</div>'}</div>
+      <form class="padd" data-padd="${esc(p.id)}" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增到「${esc(p.name)}」" aria-label="新增到${esc(p.name)}" enterkeyhint="done"></form></div>`;
   }).join('');
   $('strip').innerHTML = undated.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(x => card(x)).join('');
   $('stripWrap').hidden = !undated.length;
@@ -362,7 +364,7 @@ function renderDay(all) {
 
 // ───────── 快速新增（#專案 指定專案） ─────────
 const cap = $('cap');
-function parseInput(v, now) {
+function parseInput(v, now, force) {
   let proj = null;
   const m = v.match(/[#＃](\S+)/);
   if (m) {
@@ -371,12 +373,19 @@ function parseInput(v, now) {
     if (proj) v = v.replace(m[0], ' ');
   }
   const p = parseQuick(v, now);
-  return { ...p, proj: proj || projOf(S.defProj) };
+  return { ...p, proj: proj || (force && projects().find(x => x.id === force)) || projOf(capProj()) };
+}
+const capProj = () => $('capProj')?.value || S.defProj;
+function fillCapProj() {
+  const sel = $('capProj'); if (!sel) return;
+  const cur = sel.value || S.defProj;
+  sel.innerHTML = projects().filter(p => !S.hidden.has(p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  sel.value = projects().some(p => p.id === cur && !S.hidden.has(p.id)) ? cur : projOf(S.defProj).id;
 }
 function preview() {
   const v = cap.value.trim();
   const pv = $('pv');
-  if (!v) { pv.innerHTML = '<span class="hint">沒寫日期就放進收件匣的「' + esc(projOf(S.defProj).name) + '」，之後再拖到日期上。</span>'; return; }
+  if (!v) { pv.innerHTML = '<span class="hint">沒寫日期就放進收件匣的「' + esc(projOf(capProj()).name) + '」，之後再拖到日期上。</span>'; return; }
   const p = parseInput(v);
   pv.innerHTML = [
     `<span class="p" style="--c:${okColor(p.proj.color)}">${esc(p.proj.name)}</span>`,
@@ -394,20 +403,32 @@ function kindOf(p) {
   }
   return p.start ? 'event' : 'task';
 }
-function addQuick() {
-  const v = cap.value.trim();
+function addQuick(inp = cap, force) {
+  const v = inp.value.trim();
   if (!v) return;
-  const p = parseInput(v);
+  const p = parseInput(v, undefined, force);
   const it = {
     id: uid(), kind: kindOf(p), title: p.title, notes: '',
     projectId: p.proj.id, date: p.date, start: p.start, end: p.end,
     done: false, doneAt: null, source: 'quick', ext: null, createdAt: Date.now()
   };
   put(it);
-  cap.value = ''; preview(); cap.focus();
+  inp.value = ''; preview();
+  if (force) { const f = document.querySelector(`[data-padd="${CSS.escape(force)}"] input`); f?.focus(); } else cap.focus();
   toast(p.date ? `已排到 ${short(p.date)}${p.start ? ' ' + p.start : ''}` : `已放進「${p.proj.name}」`, '復原', () => del(it.id));
 }
 $('capForm').addEventListener('submit', e => { e.preventDefault(); addQuick(); });
+$('capProj').addEventListener('change', () => { preview(); cap.focus(); });
+$('projList').addEventListener('submit', e => {
+  const f = e.target.closest('[data-padd]'); if (!f) return;
+  e.preventDefault(); addQuick(f.querySelector('input'), f.dataset.padd);
+});
+// 專案做完了：隱藏起來（設定裡可再打開），可復原
+function delProject(id) {
+  const p = projects().find(x => x.id === id); if (!p || id === 'p-todo') return;
+  S.hidden.add(id); ls.set('cal.hiddenP', [...S.hidden]); render();
+  toast(`已隱藏「${p.name}」，設定裡可再打開`, '復原', () => { S.hidden.delete(id); ls.set('cal.hiddenP', [...S.hidden]); render(); });
+}
 cap.addEventListener('input', preview);
 addEventListener('keydown', e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
@@ -539,6 +560,8 @@ function toggleDone(id) {
 }
 document.addEventListener('click', e => {
   if (justDragged) { justDragged = false; e.preventDefault(); return; }
+  const pdel = e.target.closest('[data-pdel]');
+  if (pdel) { delProject(pdel.dataset.pdel); return; }
   const tog = e.target.closest('[data-tog]');
   if (tog) { const id = tog.dataset.tog; S.closed.has(id) ? S.closed.delete(id) : S.closed.add(id); ls.set('cal.closedP', [...S.closed]); render(); return; }
   const wkM = narrow() && e.target.closest('#grid .week');

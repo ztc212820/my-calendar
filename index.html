@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&family=Inter:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body data-tab="cal" data-mode="month">
 <header>
@@ -39,6 +39,7 @@
     </div>
     <form class="cap" id="capForm" autocomplete="off">
       <svg class="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      <select id="capProj" aria-label="加到哪個專案" title="加到哪個專案"></select>
       <input id="cap" enterkeyhint="done" placeholder="新增事項… 例如：明天下午三點回電給王先生  #專案" aria-label="快速新增">
       <button type="button" class="mic" id="mic" hidden aria-label="用說的"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="go" type="submit">加入</button>
@@ -139,7 +140,7 @@
 <div id="toast" hidden role="status"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
 
 <script src="config.js"></script>
-<script src="parser.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="parser.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

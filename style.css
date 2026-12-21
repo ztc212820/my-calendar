@@ -323,3 +323,19 @@ body.inbOff aside#inboxPane{display:none}
 }
 /* 月曆格子：點一下待辦就打勾，連點兩下編輯 */
 .week .it .chk{pointer-events:none}
+
+/* 快速新增：選專案 */
+form.cap select{order:3;max-width:130px;border:1px solid var(--rule2);border-radius:9px;background:var(--surface);color:var(--ink);font-size:14px;min-height:40px;padding:0 6px}
+form.cap .go{order:4}
+/* 收件匣：每個專案底下新增、刪除專案 */
+.proj>h4 .pn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.proj>h4 .px{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--faint);flex:none;opacity:.5}
+.proj>h4:hover .px{opacity:1}
+.proj>h4 .px:hover{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}
+.proj>h4 .px svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.padd{display:flex;align-items:center;gap:6px;margin:4px 3px 0;padding:0 8px;border-radius:8px;border:1px dashed transparent}
+.padd:focus-within{border-color:var(--rule2);background:var(--surface)}
+.padd svg{width:14px;height:14px;flex:none;fill:none;stroke:var(--faint);stroke-width:2;stroke-linecap:round}
+.padd input{flex:1;border:0;outline:0;background:none;font-size:14px;min-height:32px;padding:0;color:var(--ink)}
+.padd input::placeholder{color:var(--faint)}
+.proj.closed .padd{display:none}
