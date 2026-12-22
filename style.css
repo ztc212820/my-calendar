@@ -417,3 +417,14 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .week .it.pastbar{opacity:.5}
 .week .it.pastbar:hover{opacity:.85}
 #edit .row{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+/* 待辦：鵝黃底黑字（有時間的也一樣填色） */
+.it.tk,.it.tk.timed{background:#ffe17a;color:#1d1d1f;padding-left:7px}
+.it.tk:hover,.it.tk.timed:hover{background:#ffd84d;filter:none}
+.it.tk .chk,.it.tk.timed .chk{border-color:#1d1d1f}
+.it.tk.done .chk{background:#1d1d1f}
+.it.tk .chk::after{border-color:#ffe17a}
+.it.tk .tm,.it.tk.timed .tm{color:#1d1d1f;opacity:.75}
+.it.tk.done .t{text-decoration-color:#1d1d1f}
+.it.tk .par{color:#1d1d1f}
+.it.tk.late .lt{background:rgba(0,0,0,.12);color:#1d1d1f}
