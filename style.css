@@ -414,3 +414,5 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .prow .pask span{flex-basis:100%}
 .btn.danger{background:var(--hot,#c0392b);color:#fff}
 .prow .pname input{color:var(--ink)}
+.week .it.pastbar{opacity:.5}
+.week .it.pastbar:hover{opacity:.85}
