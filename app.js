@@ -40,7 +40,7 @@ const S = {
 
 const projects = () => {
   const byId = new Map(DEFAULT_PROJECTS.map(p => [p.id, p]));
-  for (const x of S.items.values()) if (x.kind === 'project' && !x.deleted) byId.set(x.id, x);
+  for (const x of S.items.values()) if (x.kind === 'project' && !x.deleted && !x.removed) byId.set(x.id, x);
   return [...byId.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 };
 const projOf = id => projects().find(p => p.id === id) || projects()[0];
@@ -505,6 +505,24 @@ function mergeProject(from, to, quiet) {
     moved.forEach(x => put(x, true)); if (!wasHidden) S.hidden.delete(from); ls.set('cal.hiddenP', [...S.hidden]); saveLocal(); render();
   });
   return moved.length;
+}
+// 刪除專案（可復原）。Google 日曆的專案：只從 App 移除、停止同步，不動 Google；其他裝置也不會再長回來
+function deleteProject(id, mode) {
+  const p = projects().find(x => x.id === id); if (!p || id === 'p-todo') return;
+  const pc = { ...p };
+  const own = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === id && x.source !== 'gcal').map(x => ({ ...x }));
+  if (mode === 'move') own.forEach(x => put({ ...x, projectId: 'p-todo' }, true));
+  else own.forEach(x => del(x.id));
+  if (p.source === 'gcal') {
+    put({ ...p, removed: true }, true);
+    for (const x of [...S.items.values()]) if (x.source === 'gcal' && x.ext?.gcalCal === p.ext?.gcalCalId) del(x.id, true);
+  } else del(id);
+  if (S.defProj === id) { S.defProj = 'p-todo'; ls.set('cal.defP', S.defProj); }
+  saveLocal(); render(); if (!$('settings').hidden) renderSettings();
+  toast(`已刪除「${p.name}」${own.length ? (mode === 'move' ? `，${own.length} 項移到「要做的事情」` : `和 ${own.length} 項待辦`) : ''}`, '復原', () => {
+    put({ ...pc, removed: false }, true); own.forEach(x => put(x, true)); saveLocal(); render();
+    if (!$('settings').hidden) renderSettings(); if (p.source === 'gcal') { G.pulled.clear(); gPullSoon(); }
+  });
 }
 // 專案做完了：隱藏起來（設定裡可再打開），可復原
 function delProject(id) {
@@ -1013,15 +1031,29 @@ function renderSettings() {
   $('projEdit').innerHTML = projects().map((p, i, all) => `<div class="prow" data-proj="${esc(p.id)}">
     <span class="pord"><button class="ib2" data-pmove="-1" aria-label="「${esc(p.name)}」往上" ${i === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button><button class="ib2" data-pmove="1" aria-label="「${esc(p.name)}」往下" ${i === all.length - 1 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></span>
     <input type="color" value="${okColor(p.color)}" aria-label="顏色">
-    <input type="text" value="${esc(p.name)}" aria-label="名稱">
+    <label class="pname"><input type="text" value="${esc(p.name)}" aria-label="專案名稱（可直接修改）" title="點一下就能改名"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></label>
     <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
-    ${p.id === 'p-todo' ? '' : `<select class="pmerge" aria-label="把「${esc(p.name)}」併入別的專案"><option value="">併入…</option>${projects().filter(q => q.id !== p.id).map(q => `<option value="${esc(q.id)}">${esc(q.name)}</option>`).join('')}</select>`}</div>`).join('');
+    ${p.id === 'p-todo' ? '' : `<select class="pmerge" aria-label="把「${esc(p.name)}」併入別的專案"><option value="">併入…</option>${projects().filter(q => q.id !== p.id).map(q => `<option value="${esc(q.id)}">${esc(q.name)}</option>`).join('')}</select>`}
+    ${p.id === 'p-todo' ? '<span class="pdx" title="預設專案不能刪"></span>' : `<button class="pdx" data-pdelete aria-label="刪除專案「${esc(p.name)}」" title="刪除專案"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`}
+    <div class="pask" hidden></div></div>`).join('');
   $('defProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   $('defProj').value = projOf(S.defProj).id;
   renderDesk(); renderG();
 }
 const saveProj = (id, patch) => { const p = projects().find(x => x.id === id); if (p) put({ ...p, ...patch }); };
 $('projEdit').addEventListener('click', e => {
+  const row = e.target.closest('[data-proj]');
+  if (e.target.closest('[data-pdelete]')) {
+    const id = row.dataset.proj, p = projects().find(x => x.id === id); if (!p) return;
+    const n = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === id && x.source !== 'gcal').length;
+    const ask = row.querySelector('.pask'); ask.hidden = false;
+    ask.innerHTML = `<span>刪除「${esc(p.name)}」？${p.source === 'gcal' ? '（只從 App 移除、停止同步，Google 上的日曆和行程不會動）' : ''}</span>` +
+      (n ? `<button class="btn" data-pdo="move">${n} 項待辦移到「要做的事情」</button><button class="btn danger" data-pdo="all">連 ${n} 項待辦一起刪</button>` : `<button class="btn danger" data-pdo="all">刪除</button>`) +
+      `<button class="btn" data-pdo="no">取消</button>`;
+    return;
+  }
+  const act = e.target.closest('[data-pdo]');
+  if (act) { const m = act.dataset.pdo; if (m !== 'no') deleteProject(row.dataset.proj, m); else renderSettings(); return; }
   const b = e.target.closest('[data-pmove]'); if (!b) return;
   const id = b.closest('[data-proj]').dataset.proj, dir = +b.dataset.pmove;
   const list = projects(), i = list.findIndex(p => p.id === id), j = i + dir;
@@ -1233,6 +1265,7 @@ function evDate(x) {
   return { date: s, endDate: e > s ? e : null, start: pad(sd.getHours()) + ':' + pad(sd.getMinutes()), end: e === s && !isNaN(ed) ? pad(ed.getHours()) + ':' + pad(ed.getMinutes()) : null };
 }
 const hashId = t => { let h = 5381; for (const ch of String(t)) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0; return h.toString(36); };
+const calRemoved = cid => [...S.items.values()].some(x => x.kind === 'project' && x.removed && x.ext?.gcalCalId === cid);
 function calProject(c, i) {
   let p = projects().find(x => x.ext?.gcalCalId === c.id);
   if (!p) {
@@ -1291,7 +1324,7 @@ async function gPull(force) {
     for (const x of S.items.values()) if (x.ext?.gcalId) byG.set(x.ext.gcalId, x);
     let n = 0;
     for (const [i, c] of G.cals.entries()) {
-      if (G.off.has(c.id) || isInboxCal(c)) continue;
+      if (G.off.has(c.id) || isInboxCal(c) || calRemoved(c.id)) continue;
       const proj = calProject(c, i);
       const seen = new Set();
       let token = null, pages = 0;

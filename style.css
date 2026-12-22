@@ -205,7 +205,7 @@ body.dragging #toast{display:none}
 .btn.file{position:relative;overflow:hidden;cursor:pointer}
 .btn.file input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .sp{flex:1}
-.prow{display:grid;grid-template-columns:auto 40px minmax(0,1fr) auto auto;gap:8px;align-items:center;margin-bottom:8px}
+.prow{display:grid;grid-template-columns:auto 40px minmax(0,1fr) auto auto 32px;gap:8px;align-items:center;margin-bottom:8px}
 .prow input[type=color]{width:40px;height:40px;border:0;padding:0;background:none;border-radius:8px;cursor:pointer}
 .prow input[type=text]{font-size:16px;background:var(--bg);border:1px solid var(--rule2);border-radius:10px;padding:8px 10px;min-height:42px;width:100%}
 .prow label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);min-height:42px}
@@ -403,3 +403,14 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .it.late .lt{flex:none;font-size:.85em;font-weight:700;padding:0 4px;border-radius:3px;background:rgba(255,255,255,.28);margin-right:2px}
 .it.late:not(.timed){box-shadow:inset 0 0 0 1.5px var(--hot,#c0392b)}
 .it.late.timed .lt{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}
+.prow .pname{position:relative;display:block}
+.prow .pname svg{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:15px;height:15px;fill:none;stroke:var(--faint);stroke-width:1.8;stroke-linejoin:round;pointer-events:none}
+.prow .pname input{padding-right:30px}
+.prow .pname input:hover{border-color:var(--pri)}
+.prow .pdx{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--faint)}
+.prow button.pdx:hover{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}
+.prow .pdx svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.prow .pask{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border-radius:10px;background:var(--hot-soft,#fde8e4);font-size:14px}
+.prow .pask span{flex-basis:100%}
+.btn.danger{background:var(--hot,#c0392b);color:#fff}
+.prow .pname input{color:var(--ink)}
