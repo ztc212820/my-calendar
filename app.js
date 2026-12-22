@@ -612,7 +612,7 @@ function qaSave() {
   const st = p.start || qa.start;
   const [d1, d2] = qaRange(), multi = d2 > d1;
   const k = kindOf(p);
-  const it = { id: uid(), kind: multi ? 'event' : (k === 'task' && /^\s*(待辦|代辦)/.test(v)) ? 'task' : st ? 'event' : k, title: p.title, notes: '', projectId: p.proj.id, date: d1, endDate: multi ? d2 : null, start: multi ? null : st, end: multi ? null : p.end,
+  const it = { id: uid(), kind: multi ? (k === 'task' && /^\s*(待辦|代辦)/.test(v) ? 'task' : 'event') : (k === 'task' && /^\s*(待辦|代辦)/.test(v)) ? 'task' : st ? 'event' : k, title: p.title, notes: '', projectId: p.proj.id, date: d1, endDate: multi ? d2 : null, start: multi ? null : st, end: multi ? null : p.end,
     done: false, doneAt: null, source: 'manual', ext: null, createdAt: Date.now() };
   put(it); closeQA();
   toast(`已加到 ${short(it.date)}${multi ? '–' + short(d2) : ''}${st && !multi ? ' ' + st : ''}`, '復原', () => del(it.id));
@@ -726,6 +726,7 @@ function openEdit(id, restore) {
   $('eTitle').value = f.title || '';
   $(f.kind === 'event' ? 'eKindEvent' : 'eKindTask').checked = true;
   $('eDate').value = f.date || '';
+  $('eEndDate').value = f.endDate && f.endDate > (f.date || '') ? f.endDate : '';
   $('eStart').value = f.start || '';
   $('eEnd').value = f.end || '';
   $('eProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
@@ -771,7 +772,7 @@ function editValues() {
   return {
     parentId: $('eParent').value || null,
     title: $('eTitle').value.trim(), kind: $('eKindEvent').checked ? 'event' : 'task',
-    date: $('eDate').value || null, start: $('eStart').value || null, end: $('eEnd').value || null,
+    date: $('eDate').value || null, endDate: $('eEndDate').value || null, start: $('eStart').value || null, end: $('eEnd').value || null,
     projectId: $('eProj').value, notes: $('eNotes').value
   };
 }
@@ -780,7 +781,8 @@ $('eSave').onclick = () => {
   const it = S.items.get(editing); if (!it) return closeSheet('edit');
   const v = editValues();
   if (!v.title) v.title = it.title;
-  if (!v.date) { v.start = null; v.end = null; }
+  if (!v.date) { v.start = null; v.end = null; v.endDate = null; }
+  if (v.endDate && v.endDate <= v.date) v.endDate = null;
   if (!v.start) v.end = null;
   if (v.start && v.end && toMin(v.end) <= toMin(v.start)) v.end = null;
   const was = { ...it }, kidsWas = v.projectId !== it.projectId ? kidsOf(it.id).map(k => ({ ...k })) : [];

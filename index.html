@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&family=Inter:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
 <body data-tab="cal" data-mode="month">
 <header>
@@ -88,6 +88,7 @@
     </div>
     <div class="row">
       <div class="fld"><span>日期</span><input type="date" id="eDate"></div>
+      <div class="fld"><span>到（多天才填）</span><input type="date" id="eEndDate"></div>
       <div class="fld"><span>開始</span><input type="time" id="eStart" step="300"></div>
       <div class="fld"><span>結束</span><input type="time" id="eEnd" step="300"></div>
     </div>
@@ -142,7 +143,7 @@
 <div id="toast" hidden role="status"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
 
 <script src="config.js"></script>
-<script src="parser.js?v=20"></script>
-<script src="app.js?v=20"></script>
+<script src="parser.js?v=21"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>
