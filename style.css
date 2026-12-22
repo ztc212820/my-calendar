@@ -395,3 +395,11 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .title .rfb svg{width:18px;height:18px}
 .rfb.spin svg{animation:rfspin .6s linear infinite}
 @keyframes rfspin{to{transform:rotate(360deg)}}
+/* 過去的日子變暗；今天格子裡的「未完成」 */
+.week .cell.past{background:color-mix(in srgb,var(--sunk) 70%,transparent)}
+.week .dn.past{opacity:.45}
+.week .dl.past .it,.week .it.span.pastbar{opacity:.5}
+.week .dl.past .it:hover{opacity:.85}
+.it.late .lt{flex:none;font-size:.85em;font-weight:700;padding:0 4px;border-radius:3px;background:rgba(255,255,255,.28);margin-right:2px}
+.it.late:not(.timed){box-shadow:inset 0 0 0 1.5px var(--hot,#c0392b)}
+.it.late.timed .lt{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}

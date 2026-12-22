@@ -227,9 +227,9 @@ function card(it, opts = {}) {
 function line(it, o = {}) {
   const p = projOf(it.projectId);
   const ev = it.kind === 'event';
-  return `<div class="it drag${ev ? ' event' : ''}${it.done ? ' done' : ''}${o.span ? ' span' : ''}${it.start && !o.span ? ' timed' : ''}${o.l ? ' cl' : ''}${o.r ? ' cr' : ''}" data-id="${esc(it.id)}" style="${o.style || ''}--c:${okColor(p.color)}" title="${esc((parentOf(it) ? parentOf(it).title + ' › ' : '') + it.title + (it.start ? '  ' + it.start + (it.end ? '–' + it.end : '') : '') + '　' + p.name)}">
+  return `<div class="it drag${o.late ? ' late' : ''}${ev ? ' event' : ''}${it.done ? ' done' : ''}${o.span ? ' span' : ''}${it.start && !o.span ? ' timed' : ''}${o.l ? ' cl' : ''}${o.r ? ' cr' : ''}" data-id="${esc(it.id)}" style="${o.style || ''}--c:${okColor(p.color)}" title="${esc((parentOf(it) ? parentOf(it).title + ' › ' : '') + it.title + (it.start ? '  ' + it.start + (it.end ? '–' + it.end : '') : '') + '　' + p.name)}">
     ${ev ? '' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
-    ${it.start ? `<span class="tm">${esc(it.start)}</span>` : ''}<span class="t">${parentOf(it) ? `<span class="par">${esc(parentOf(it).title)} ›</span> ` : ''}${esc(it.title)}</span>${o.r ? '' : '<span class="rsz" title="拖曳改天數" aria-hidden="true"></span>'}</div>`;
+    ${o.late ? `<span class="lt" title="未完成，原本排在 ${esc(short(it.date))}">${esc(short(it.date).replace(/（.）/, ''))}</span>` : ''}${it.start && !o.late ? `<span class="tm">${esc(it.start)}</span>` : ''}<span class="t">${parentOf(it) ? `<span class="par">${esc(parentOf(it).title)} ›</span> ` : ''}${esc(it.title)}</span>${o.r ? '' : '<span class="rsz" title="拖曳改天數" aria-hidden="true"></span>'}</div>`;
 }
 
 function render() {
@@ -307,6 +307,9 @@ function renderMonth(all) {
     for (let i = 0; i < 62; i++) { if (!byDate.has(d)) byDate.set(d, []); byDate.get(d).push(x); if (!x.endDate || d >= x.endDate) break; d = shift(d, 1); }
   }
   for (const l of byDate.values()) l.sort(byTime);
+  // 過了日期還沒打勾的待辦：每天出現在「今天」那格（同一筆，不另存），原日期那項留著
+  const late = all.filter(x => x.kind !== 'event' && !x.done && x.date && (x.endDate || x.date) < td).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const lateHtml = late.map(x => line(x, { late: true })).join('');
   {
     $('wkHead').innerHTML = [...WK].map((w, i) => `<div class="${i === 0 || i === 6 ? 'we' : ''}">週${w}</div>`).join('');
     const first = new Date(y, mo, 1);
@@ -328,12 +331,12 @@ function renderMonth(all) {
       let cells = '', heads = '', lists = '';
       days.forEach((d, k) => {
         const ds = ymd(d);
-        const cls = ['cell', d.getMonth() % 2 && 'alt', ds === td && 'today', (d.getDay() === 0 || d.getDay() === 6) && 'we', mob && d.getMonth() !== mo && 'out', mob && ds === S.sel && 'pick'].filter(Boolean).join(' ');
+        const cls = ['cell', d.getMonth() % 2 && 'alt', ds === td && 'today', ds < td && 'past', (d.getDay() === 0 || d.getDay() === 6) && 'we', mob && d.getMonth() !== mo && 'out', mob && ds === S.sel && 'pick'].filter(Boolean).join(' ');
         cells += `<div class="${cls}" data-col="${k}" style="grid-column:${k + 1};grid-row:1/-1"></div>`;
         const o = mob && d.getMonth() !== mo ? ' o' : '';
-        heads += `<div class="dn${o}${ds === td ? ' td' : ''}${d.getDate() === 1 ? ' m1' : ''}" data-goday="${ds}" style="grid-column:${k + 1};grid-row:1">${d.getDate() === 1 ? `<span class="ml">${d.getMonth() + 1}月</span>` : ''}<span class="num">${d.getDate()}</span></div>`;
+        heads += `<div class="dn${o}${ds === td ? ' td' : ''}${ds < td ? ' past' : ''}${d.getDate() === 1 ? ' m1' : ''}" data-goday="${ds}" style="grid-column:${k + 1};grid-row:1">${d.getDate() === 1 ? `<span class="ml">${d.getMonth() + 1}月</span>` : ''}<span class="num">${d.getDate()}</span></div>`;
         const list = (byDate.get(ds) || []).filter(x => !(x.endDate && x.endDate > x.date));
-        lists += `<div class="dl${o}" style="grid-column:${k + 1};grid-row:${lanes.length + 2}">${list.map(line).join('')}</div>`;
+        lists += `<div class="dl${o}${ds < td ? ' past' : ''}" style="grid-column:${k + 1};grid-row:${lanes.length + 2}">${ds === td ? lateHtml : ''}${list.map(x => line(x)).join('')}</div>`;
       });
       const bars = segs.map(g => line(g.x, { span: true, l: g.l, r: g.r, style: `grid-column:${g.c0 + 1}/${g.c1 + 2};grid-row:${g.lane + 2};` })).join('');
       h += `<div class="week" data-drop="w" data-ws="${ws}" style="grid-template-rows:auto ${'auto '.repeat(lanes.length)}1fr">${cells}${heads}${bars}${lists}</div>`;
@@ -349,7 +352,7 @@ function renderMonth(all) {
       h += `<div class="mweek">${d.getMonth() + 1}月${i}日 週${WK[d.getDay()]}・${list.length ? list.length + ' 項' : '沒有事項'}</div>`;
       const cls = ['mrow', ds === td && 'today', ds < td && 'past', (d.getDay() === 0 || d.getDay() === 6) && 'we'].filter(Boolean).join(' ');
       h += `<div class="${cls}" data-drop="d" data-d="${ds}" id="row-${ds}"><div class="d" data-goday="${ds}"><b>${i}</b><small>週${WK[d.getDay()]}</small></div>
-        <div class="its">${list.length ? list.map(x => line(x)).join('') : '<span class="none">點這裡新增</span>'}</div></div>`;
+        <div class="its">${ds === td ? lateHtml : ''}${list.length || (ds === td && late.length) ? list.map(x => line(x)).join('') : '<span class="none">點這裡新增</span>'}</div></div>`;
     }
     $('mlist').innerHTML = h;
   }
