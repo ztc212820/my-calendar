@@ -224,10 +224,11 @@ function card(it, opts = {}) {
     ${it.kind === 'event' ? '<span class="ev"></span>' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
     <div class="b"><div class="t">${esc(it.title)}</div>${meta.length ? `<div class="m">${meta.join('')}</div>` : ''}</div></div>`;
 }
+const TASK_COLOR = '#56606e';  // 月曆上的待辦不分專案一個顏色；行程用專案顏色
 function line(it, o = {}) {
   const p = projOf(it.projectId);
   const ev = it.kind === 'event';
-  return `<div class="it drag${o.late ? ' late' : ''}${o.past ? ' pastbar' : ''}${ev ? ' event' : ''}${it.done ? ' done' : ''}${o.span ? ' span' : ''}${it.start && !o.span ? ' timed' : ''}${o.l ? ' cl' : ''}${o.r ? ' cr' : ''}" data-id="${esc(it.id)}" style="${o.style || ''}--c:${okColor(p.color)}" title="${esc((parentOf(it) ? parentOf(it).title + ' › ' : '') + it.title + (it.start ? '  ' + it.start + (it.end ? '–' + it.end : '') : '') + '　' + p.name)}">
+  return `<div class="it drag${o.late ? ' late' : ''}${o.past ? ' pastbar' : ''}${ev ? ' event' : ''}${it.done ? ' done' : ''}${o.span ? ' span' : ''}${it.start && !o.span ? ' timed' : ''}${o.l ? ' cl' : ''}${o.r ? ' cr' : ''}" data-id="${esc(it.id)}" style="${o.style || ''}--c:${ev ? okColor(p.color) : TASK_COLOR}" title="${esc((parentOf(it) ? parentOf(it).title + ' › ' : '') + it.title + (it.start ? '  ' + it.start + (it.end ? '–' + it.end : '') : '') + '　' + p.name)}">
     ${ev ? '' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
     ${o.late ? `<span class="lt" title="未完成，原本排在 ${esc(short(it.date))}">${esc(short(it.date).replace(/（.）/, ''))}</span>` : ''}${it.start && !o.late ? `<span class="tm">${esc(it.start)}</span>` : ''}<span class="t">${parentOf(it) ? `<span class="par">${esc(parentOf(it).title)} ›</span> ` : ''}${esc(it.title)}</span>${o.r ? '' : '<span class="rsz" title="拖曳改天數" aria-hidden="true"></span>'}</div>`;
 }
