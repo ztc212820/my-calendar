@@ -224,7 +224,7 @@ function card(it, opts = {}) {
     ${it.kind === 'event' ? '<span class="ev"></span>' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
     <div class="b"><div class="t">${esc(it.title)}</div>${meta.length ? `<div class="m">${meta.join('')}</div>` : ''}</div></div>`;
 }
-const TASK_COLOR = '#56606e';  // 月曆上的待辦不分專案一個顏色；行程用專案顏色
+const TASK_COLOR = '#1c64f2';  // 月曆上的待辦不分專案一個顏色；行程用專案顏色
 function line(it, o = {}) {
   const p = projOf(it.projectId);
   const ev = it.kind === 'event';
