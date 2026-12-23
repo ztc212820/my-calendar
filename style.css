@@ -51,7 +51,6 @@ form.cap .mic.on{background:var(--hot-soft);color:var(--hot)}
 .pv span{border:1px solid var(--rule2);border-radius:999px;padding:0 9px;color:var(--ink);background:var(--surface)}
 .pv span.p{border-color:transparent;background:color-mix(in srgb,var(--k) 14%,transparent);color:var(--k)}
 .pv .hint{border:0;background:none;padding:0;color:var(--muted)}
-.tabs{display:none}
 
 /* ── 版面 ── */
 main{max-width:none;margin:0 auto;padding:18px 20px 40px;display:grid;gap:18px;grid-template-columns:250px minmax(0,1fr);align-items:start}
@@ -123,7 +122,6 @@ body.dragging #toast{display:none}
 .it.event{border-radius:6px}
 .it.done{opacity:.5}
 .it.done .t{text-decoration:line-through;text-decoration-color:rgb(255 255 255 / .7)}
-.mlist{display:none}
 
 /* ── 日檢視 ── */
 .dhead{display:flex;align-items:baseline;gap:12px;margin-bottom:6px;flex-wrap:wrap}
@@ -144,40 +142,13 @@ body.dragging #toast{display:none}
 .now{position:absolute;left:-6px;right:0;height:1.5px;background:var(--hot);pointer-events:none;z-index:0}
 .now::before{content:"";position:absolute;left:-3px;top:-3.5px;width:8px;height:8px;border-radius:50%;background:var(--hot)}
 
-/* 手機收件匣橫條 */
-#stripWrap{display:none}
-.strip{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;scroll-snap-type:x proximity}
-.strip .card{flex:0 0 min(66vw,230px);scroll-snap-align:start}
-
-/* ── 窄螢幕：月覽改成逐日清單 ── */
+/* ── 窄螢幕 ── */
 @media(max-width:899px){
   html{scroll-padding-top:215px}
   .top{padding:10px 14px 8px}
   .bar{gap:6px;margin-bottom:8px}
   .seg2{margin-left:2px}
-  .tabs{display:flex;max-width:1480px;margin:0 auto;padding:0 14px;gap:20px}
-  .tabs button{min-height:40px;font-size:14px;color:var(--muted);border-bottom:2px solid transparent;font-weight:500}
-  .tabs button[aria-selected=true]{color:var(--ink);border-color:var(--ink)}
   main{grid-template-columns:minmax(0,1fr);padding:12px 14px 40px}
-  aside{position:static;max-height:none;overflow:visible}
-  body[data-tab=cal] aside{display:none}
-  body[data-tab=inbox] #calPane{display:none}
-  body[data-mode=month] #stripWrap:not([hidden]){display:block}
-  .wk,.grid{display:none}
-  .mlist{display:block}
-  .mrow{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px;padding:8px 4px;border-bottom:1px solid var(--rule);min-height:48px;border-radius:8px}
-  .mrow .d{text-align:center;cursor:pointer}
-  .mrow .d b{display:block;font-family:Inter,sans-serif;font-size:20px;line-height:1.1;font-weight:600}
-  .mrow .d small{font-size:12px;color:var(--muted)}
-  .mrow.we .d small{color:var(--hot)}
-  .mrow.today .d b{color:#fff;background:var(--hot);border-radius:10px;width:36px;margin:0 auto;padding:3px 0}
-  .mrow.past{opacity:.7}
-  .mrow .its{display:grid;gap:3px;align-content:center}
-  .mrow .it{font-size:14px;padding:4px 6px}
-  .mrow .it .tm{font-size:12.5px;margin-top:1.5px}
-  .mrow .it .chk{width:15px;height:15px;margin-top:2.5px}
-  .mrow .none{color:var(--faint);font-size:13px;align-self:center}
-  .mweek{font-size:12px;color:var(--muted);padding:14px 4px 4px;font-weight:500}
 }
 @media(max-width:480px){.title h1{font-size:24px}.pill{padding:0 10px}.ib{width:36px}}
 
@@ -276,7 +247,7 @@ body.dragging #toast{display:none}
 #qa input{width:100%;font-size:16px;border:1px solid var(--rule2);border-radius:9px;padding:8px 10px;background:var(--bg);min-height:42px}
 #qa input:focus{outline:0;border-color:var(--pri)}
 #qa .qp{font-size:12px;color:var(--muted);min-height:18px;margin:4px 0 2px}
-.week .cell,.week .dl,.mrow .its,.slot{cursor:cell}
+.week .cell,.week .dl,.slot{cursor:cell}
 
 /* 連續月覽 */
 .week .cell.alt{background:color-mix(in srgb,var(--surface) 55%,var(--sunk))}
@@ -288,7 +259,6 @@ body.dragging #toast{display:none}
 body.inbOff main{grid-template-columns:minmax(0,1fr)}
 body.inbOff aside#inboxPane{display:none}
 #inbTog[aria-pressed=false]{opacity:.55}
-@media (max-width:899px){#inbTog{display:none}}
 @media (min-width:900px){body.inbOff main,body.inbOff .top{max-width:none}}
 
 
@@ -304,22 +274,20 @@ body.inbOff aside#inboxPane{display:none}
   #inbTog svg path{transform:translateX(6px)}
 }
 
-/* ── 手機：小月曆格子＋點選那天的清單 ── */
+/* ── 手機：月曆格子，往下捲接下個月 ── */
 @media(max-width:899px){
   .wk{display:grid;font-size:11px;padding:4px 0}
   .grid{display:block}
-  .week{min-height:64px;row-gap:2px}
+  .week{min-height:max(84px,calc((100dvh - var(--hh,150px) - 28px)/5.3));row-gap:2px;scroll-margin:calc(var(--hh,150px) + 30px) 0 8px}
   .week .cell{cursor:pointer}
   .week .cell.pick{box-shadow:inset 0 0 0 2px var(--ink);border-radius:4px}
   .week .dn{margin:3px 0 0 2px;padding:0;font-size:11.5px;pointer-events:none}
   .week .dn .num{min-width:20px;height:20px}
-  .week .dn .ml{display:none}
+  .week .dn .ml{font-size:10.5px;margin-right:0}
   .week .dl{gap:2px;padding:0 1px 4px}
   .week .it{font-size:10px;line-height:1.25;padding:1px 3px;border-radius:3px;gap:0;pointer-events:none}
   .week .it .chk,.week .it .tm,.week .it .par{display:none}
   .week .it.timed{padding:1px 2px}
-  .mlist .mweek{padding:16px 4px 6px;font-size:14px;color:var(--ink);font-weight:600}
-  .mlist .mrow{border-bottom:0}
 }
 /* 月曆格子：點一下待辦就打勾，連點兩下編輯 */
 .week .it .chk{pointer-events:none}
@@ -358,7 +326,6 @@ form.cap .go{order:4}
 /* 收合時提醒還有沒做完的 */
 body.rLeft #inbTog{position:relative}
 body.rLeft #inbTog::after{content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--hot,#c0392b)}
-body.rLeft #tabInbox::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--hot,#c0392b);margin-left:4px;vertical-align:middle}
 
 /* 拖右邊邊緣改天數（桌機月曆） */
 .week .it:not(.ghost){position:relative}
@@ -444,4 +411,34 @@ body.dragging .proj .padd{border-color:var(--rule2)}
   .prow .pshow{grid-area:2/2}
   .prow .pmerge{grid-area:2/3;justify-self:end;max-width:100%}
   .prow .pdx{grid-area:2/4}
+}
+
+/* 手機：收件匣、當天事項從右邊滑出 */
+#scrim,#dayPane,.dwx,#inboxCount{display:none}
+@media (max-width:899px){
+  main{padding:0 0 40px}
+  #dayView{padding:12px 14px 0}
+  .pv{min-height:0}
+  .pv .hint{display:none}
+  #inbTog{position:relative;opacity:1!important}
+  #inboxCount:not(:empty){display:grid;place-items:center;position:absolute;top:1px;right:-1px;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--ink);color:var(--bg);font-size:10.5px;font-weight:600}
+  #inbTog svg path{transform:translateX(6px)}
+  .dwx{display:grid}
+  #scrim{display:block;position:fixed;inset:0;z-index:44;background:rgb(10 10 12 / .38);opacity:0;pointer-events:none;transition:opacity .22s;touch-action:none}
+  aside#inboxPane,body.inbOff aside#inboxPane,#dayPane{display:block;position:fixed;top:0;right:0;bottom:0;z-index:45;width:min(84vw,380px);max-height:none;overflow:auto;overscroll-behavior:contain;
+    padding:calc(12px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom));background:var(--bg);box-shadow:-14px 0 40px rgb(0 0 0 / .2);
+    transform:translateX(105%);visibility:hidden;transition:transform .24s ease-out,visibility 0s .24s}
+  body[data-drawer=inbox] aside#inboxPane,body[data-drawer=day] #dayPane{transform:none;visibility:visible;transition:transform .24s ease-out}
+  body[data-drawer=inbox] #scrim,body[data-drawer=day] #scrim{opacity:1;pointer-events:auto}
+  body.dwAway[data-drawer] aside#inboxPane,body.dwAway[data-drawer] #dayPane{transform:translateX(105%);pointer-events:none}
+  body.dwAway[data-drawer] #scrim{opacity:0;pointer-events:none}
+  #dayPane .card .t{font-size:15px}
+}
+@media (max-width:899px){
+  .title{flex:1 0 100%;flex-wrap:nowrap}
+  .title h1,.pill,#toast button{white-space:nowrap}
+  .nav{flex:1;justify-content:space-between}
+  #toast{width:max-content}
+  body.rLeft #inbTog::after{display:none}
+  body.rLeft #inboxCount{background:var(--hot)}
 }
