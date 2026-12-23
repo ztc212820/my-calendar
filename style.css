@@ -428,3 +428,7 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .it.tk.done .t{text-decoration-color:#1d1d1f}
 .it.tk .par{color:#1d1d1f}
 .it.tk.late .lt{background:rgba(0,0,0,.12);color:#1d1d1f}
+
+/* 登入過期時的提醒條 */
+#syncBar{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:40;max-width:460px;margin:0 auto;padding:13px 16px;border:0;border-radius:12px;background:var(--hot);color:#fff;font:inherit;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.2)}
+#syncBar[hidden]{display:none}
