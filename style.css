@@ -207,7 +207,7 @@ body.dragging #toast{display:none}
 .sp{flex:1}
 .prow{display:grid;grid-template-columns:auto 40px minmax(0,1fr) auto auto 32px;gap:8px;align-items:center;margin-bottom:8px}
 .prow input[type=color]{width:40px;height:40px;border:0;padding:0;background:none;border-radius:8px;cursor:pointer}
-.prow input[type=text]{font-size:16px;background:var(--bg);border:1px solid var(--rule2);border-radius:10px;padding:8px 10px;min-height:42px;width:100%}
+.prow .pname textarea,.prow .pname::after{font-size:16px;background:var(--bg);border:1px solid var(--rule2);border-radius:10px;padding:8px 10px;min-height:42px;width:100%}
 .prow label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);min-height:42px}
 .prow input[type=checkbox]{width:18px;height:18px;accent-color:var(--pri)}
 .note{font-size:14px;color:var(--muted);background:var(--sunk);border-radius:10px;padding:10px 12px;margin:8px 0}
@@ -403,17 +403,19 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .it.late .lt{flex:none;font-size:.85em;font-weight:700;padding:0 4px;border-radius:3px;background:rgba(255,255,255,.28);margin-right:2px}
 .it.late:not(.timed){box-shadow:inset 0 0 0 1.5px var(--hot,#c0392b)}
 .it.late.timed .lt{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}
-.prow .pname{position:relative;display:block}
+.prow .pname{position:relative;display:grid;align-items:stretch}
 .prow .pname svg{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:15px;height:15px;fill:none;stroke:var(--faint);stroke-width:1.8;stroke-linejoin:round;pointer-events:none}
-.prow .pname input{padding-right:30px}
-.prow .pname input:hover{border-color:var(--pri)}
+.prow .pname textarea,.prow .pname::after{grid-area:1/1;box-sizing:border-box;min-width:0;min-height:42px!important;padding-right:30px!important;font-family:inherit;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal}
+.prow .pname::after{content:attr(data-v) " ";visibility:hidden}
+.prow .pname textarea{resize:none;overflow:hidden}
+.prow .pname textarea:hover{border-color:var(--pri)}
 .prow .pdx{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--faint)}
 .prow button.pdx:hover{background:var(--hot-soft,#fde8e4);color:var(--hot,#c0392b)}
 .prow .pdx svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .prow .pask{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border-radius:10px;background:var(--hot-soft,#fde8e4);font-size:14px}
 .prow .pask span{flex-basis:100%}
 .btn.danger{background:var(--hot,#c0392b);color:#fff}
-.prow .pname input{color:var(--ink)}
+.prow .pname textarea{color:var(--ink)}
 .week .it.pastbar{opacity:.5}
 .week .it.pastbar:hover{opacity:.85}
 #edit .row{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -428,3 +430,18 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .it.tk.done .t{text-decoration-color:#1d1d1f}
 .it.tk .par{color:#1d1d1f}
 .it.tk.late .lt{background:rgba(0,0,0,.12);color:#1d1d1f}
+
+/* 登入過期時的提醒條 */
+#syncBar{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:40;max-width:460px;margin:0 auto;padding:13px 16px;border:0;border-radius:12px;background:var(--hot);color:#fff;font:inherit;font-weight:600;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.2)}
+#syncBar[hidden]{display:none}
+
+/* 手機的專案設定：名稱自己一整行，其他按鈕放第二行 */
+@media (max-width:899px){
+  .prow{grid-template-columns:40px auto minmax(0,1fr) 36px;gap:4px 10px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--rule)}
+  .prow input[type=color]{grid-area:1/1}
+  .prow .pname{grid-area:1/2/2/-1}
+  .prow .pord{grid-area:2/1;align-items:center}
+  .prow .pshow{grid-area:2/2}
+  .prow .pmerge{grid-area:2/3;justify-self:end;max-width:100%}
+  .prow .pdx{grid-area:2/4}
+}

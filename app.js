@@ -59,7 +59,7 @@ function authFromHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   const st = sessionStorage.getItem('g.state');
   history.replaceState(null, '', location.pathname + location.search);
-  if (p.get('state') !== st) return;
+  if (p.get('state') !== st) { ls.set('g.silentFail', Date.now()); return; }
   sessionStorage.removeItem('g.state');
   if (p.get('access_token')) {
     AUTH.token = p.get('access_token'); AUTH.exp = Date.now() + (Math.max(60, +p.get('expires_in') || 3600) - 120) * 1000;
@@ -76,16 +76,22 @@ function signIn(silent) {
   if (ls.get('g.hint', '')) q.set('login_hint', ls.get('g.hint', ''));
   location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
 }
+// 正在輸入或開著編輯視窗：這時不要自動換頁，免得打到一半的字不見
+function isTyping() {
+  const a = document.activeElement;
+  return !$('edit').hidden || !$('settings').hidden || !!$('qa') || !!$('cap').value.trim() || (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && !!a.value);
+}
 function needSignIn() {
+  if (!navigator.onLine) { setSync('offline'); return; } // 沒網路時不要跳去登入頁
   AUTH.token = null; ls.set('g.tok', null);
-  // 之前登入過、最近一分鐘沒有安靜登入失敗過 → 自動安靜重新登入（通常一秒內回來）
-  if (ls.get('g.everIn', false) && Date.now() - ls.get('g.silentFail', 0) > 60000) { signIn(true); return; }
+  // 之前登入過、最近十分鐘沒有安靜登入失敗過、也沒有正在打字 → 自動安靜重新登入（通常一秒內回來）
+  if (ls.get('g.everIn', false) && Date.now() - ls.get('g.silentFail', 0) > 10 * 60000 && !isTyping()) { signIn(true); return; }
   setSync('login');
 }
 class GErr extends Error { constructor(m, status) { super(m); this.status = status; this.code = status === 404 || status === 410 ? 'tool_error' : 'http_' + status; } }
 async function gapi(url, opt = {}) {
   if (!authOk()) { needSignIn(); throw new GErr('not_signed_in', 401); }
-  const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + AUTH.token, ...(opt.body && typeof opt.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers || {}) } });
+  const r = await fetch(url, { signal: AbortSignal.timeout(30000), ...opt, headers: { Authorization: 'Bearer ' + AUTH.token, ...(opt.body && typeof opt.body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers || {}) } });
   if (r.status === 401) { needSignIn(); throw new GErr('not_signed_in', 401); }
   if (!r.ok) { let m = r.status + ''; try { m = (await r.json())?.error?.message || m; } catch {} throw new GErr(m, r.status); }
   if (r.status === 204) return null;
@@ -121,14 +127,40 @@ function del(id, fromG) {
   if (old && inDrive(old)) { S.tomb.set(id, Date.now()); S.dirty = true; driveSoon(); }
   saveLocal(); render(); setSync();
 }
+// 專案顯示／隱藏、要讀哪些 Google 日曆、預設專案：也跟著同步，每台裝置看到的才會一樣。
+// 第一次由電腦建立；手機在那之前先用自己的設定，之後以同步的為準。
+const PREF = 'cfg-view';
+const PHONE = /iPhone|iPad|Android/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+function savePrefs() {
+  ls.set('cal.hiddenP', [...S.hidden]); ls.set('cal.defP', S.defProj); ls.set('cal.gOff', [...G.off]); ls.set('cal.gTarget', G.target);
+  if (PHONE && !S.items.has(PREF)) return;
+  put({ id: PREF, kind: 'settings', hidden: [...S.hidden], defProj: S.defProj, off: [...G.off], target: G.target }, true, true);
+  saveLocal();
+}
+function applyPrefs() {
+  const c = S.items.get(PREF); if (!c) return;
+  const offWas = [...G.off].sort().join();
+  S.hidden = new Set(c.hidden || []); S.defProj = c.defProj || 'p-todo'; G.off = new Set(c.off || []); G.target = c.target || 'primary';
+  ls.set('cal.hiddenP', [...S.hidden]); ls.set('cal.defP', S.defProj); ls.set('cal.gOff', [...G.off]); ls.set('cal.gTarget', G.target); ls.set('cal.gOffSet', true);
+  if ([...G.off].sort().join() !== offWas) {
+    for (const [id, x] of S.items) if (x.source === 'gcal' && x.kind !== 'project' && G.off.has(x.ext?.gcalCal)) S.items.delete(id);
+    G.pulled.clear(); gPullSoon();
+  }
+}
+// App 自己的事項備份到 Google 後，另一台可能先從 Google 讀到備份、才收到本尊：把重複的那筆拿掉
+function dropCopies() {
+  const own = new Set([...S.items.values()].filter(x => x.source !== 'gcal' && x.ext?.gcalId).map(x => x.ext.gcalId));
+  for (const [id, x] of S.items) if (x.source === 'gcal' && x.kind !== 'project' && own.has(x.ext?.gcalId)) S.items.delete(id);
+}
 async function driveSync() {
-  if (!authOk()) return;
+  if (!authOk()) { if (ls.get('g.everIn', false)) needSignIn(); return; }
   if (D.busy) { D.again = true; return; }
   D.busy = true; D.again = false; setSync('connecting');
   try {
-    if (!D.fileId) {
-      const r = await gapi(`${DRV}?spaces=appDataFolder&fields=files(id)&q=${encodeURIComponent(`name='${FILE}'`)}`);
-      D.fileId = r?.files?.[0]?.id || null; ls.set('d.file', D.fileId);
+    // 每次打開都確認一次：萬一雲端有兩份檔案，所有裝置都用最早那份，不會各存各的
+    if (!D.fileId || !D.checked) {
+      const r = await gapi(`${DRV}?spaces=appDataFolder&orderBy=createdTime&fields=files(id)&q=${encodeURIComponent(`name='${FILE}' and trashed=false`)}`);
+      D.fileId = r?.files?.[0]?.id || null; ls.set('d.file', D.fileId); D.checked = true;
     }
     let remote = { items: {}, tomb: {} };
     if (D.fileId) {
@@ -154,8 +186,10 @@ async function driveSync() {
       if (!b || (b.updatedAt || 0) !== (pick.updatedAt || 0)) changedThere = true;
     }
     if (tomb.size !== Object.keys(rt).length) changedThere = true;
-    if (changedHere) { S.items = merged; }
-    S.tomb = tomb; saveLocal();
+    if (changedHere) { S.items = merged; applyPrefs(); dropCopies(); }
+    S.tomb = tomb;
+    if (!S.items.has(PREF) && !PHONE) { savePrefs(); changedThere = true; }
+    saveLocal();
     if (changedThere || !D.fileId) {
       const out = { v: 1, at: Date.now(), items: {}, tomb: Object.fromEntries(tomb) };
       for (const x of S.items.values()) if (inDrive(x)) { const { gNeed, ...rest } = x; out.items[x.id] = rest; }
@@ -180,20 +214,26 @@ async function driveSync() {
 }
 function setSync(m) {
   if (m) S.sync = m;
-  const t = { starting: '準備中', connecting: '同步中', local: '只存在這台裝置', login: '按這裡登入 Google', err: '同步出問題，稍後重試', cloud: S.dirty ? '同步中' : '已同步' }[S.sync] || '';
+  const t = { starting: '準備中', connecting: '同步中', local: '只存在這台裝置', login: '按這裡登入 Google', err: '同步出問題，稍後重試', offline: '沒有網路，連上後會同步', cloud: S.dirty ? '同步中' : '已同步' + (D.last ? ' ' + new Date(D.last).toTimeString().slice(0, 5) : '') }[S.sync] || '';
   const el = $('sync');
   el.textContent = t;
-  el.className = 'st ' + (S.sync === 'cloud' && !S.dirty ? 'ok' : /err|local|login/.test(S.sync) ? 'warn' : '');
+  el.className = 'st ' + (S.sync === 'cloud' && !S.dirty ? 'ok' : /err|local|login|offline/.test(S.sync) ? 'warn' : '');
   el.style.cursor = S.sync === 'login' ? 'pointer' : '';
+  $('syncBar').hidden = !(S.sync === 'login' && ls.get('g.everIn', false));
 }
 $('sync').addEventListener('click', () => { if (S.sync === 'login' || S.sync === 'err') authOk() ? driveSync() : signIn(false); });
+$('syncBar').addEventListener('click', () => signIn(false));
+// 回到 App 或網路恢復時：登入過期就重新登入，不然馬上同步一次
+function wake() {
+  if (document.visibilityState !== 'visible' || !ls.get('g.everIn', false)) return;
+  if (!authOk()) needSignIn(); else if (Date.now() - D.last > 15000) driveSync();
+}
 async function initCloud() {
   authFromHash();
+  addEventListener('online', wake); document.addEventListener('visibilitychange', wake);
   if (!authOk()) { if (ls.get('g.everIn', false)) needSignIn(); else { setSync('login'); showWelcome(); } return; }
   await driveSync();
-  addEventListener('online', driveSync);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - D.last > 30000) driveSync(); });
-  setInterval(() => { if (document.visibilityState === 'visible') driveSync(); }, 2 * 60000);
+  setInterval(() => { if (document.visibilityState === 'visible') driveSync(); }, 60000);
 }
 function showWelcome() {
   if ($('welcome')) return;
@@ -501,9 +541,9 @@ function mergeProject(from, to, quiet) {
   const moved = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === from && !(x.source === 'gcal')).map(x => ({ ...x }));
   moved.forEach(x => put({ ...x, projectId: to }, true));
   const wasHidden = S.hidden.has(from);
-  S.hidden.add(from); ls.set('cal.hiddenP', [...S.hidden]); saveLocal(); render();
+  S.hidden.add(from); savePrefs(); saveLocal(); render();
   if (!quiet) toast(`「${a.name}」的 ${moved.length} 項併進「${b.name}」`, '復原', () => {
-    moved.forEach(x => put(x, true)); if (!wasHidden) S.hidden.delete(from); ls.set('cal.hiddenP', [...S.hidden]); saveLocal(); render();
+    moved.forEach(x => put(x, true)); if (!wasHidden) S.hidden.delete(from); savePrefs(); saveLocal(); render();
   });
   return moved.length;
 }
@@ -518,7 +558,7 @@ function deleteProject(id, mode) {
     put({ ...p, removed: true }, true);
     for (const x of [...S.items.values()]) if (x.source === 'gcal' && x.ext?.gcalCal === p.ext?.gcalCalId) del(x.id, true);
   } else del(id);
-  if (S.defProj === id) { S.defProj = 'p-todo'; ls.set('cal.defP', S.defProj); }
+  if (S.defProj === id) { S.defProj = 'p-todo'; savePrefs(); }
   saveLocal(); render(); if (!$('settings').hidden) renderSettings();
   toast(`已刪除「${p.name}」${own.length ? (mode === 'move' ? `，${own.length} 項移到「要做的事情」` : `和 ${own.length} 項待辦`) : ''}`, '復原', () => {
     put({ ...pc, removed: false }, true); own.forEach(x => put(x, true)); saveLocal(); render();
@@ -528,8 +568,8 @@ function deleteProject(id, mode) {
 // 專案做完了：隱藏起來（設定裡可再打開），可復原
 function delProject(id) {
   const p = projects().find(x => x.id === id); if (!p || id === 'p-todo') return;
-  S.hidden.add(id); ls.set('cal.hiddenP', [...S.hidden]); render();
-  toast(`已隱藏「${p.name}」，設定裡可再打開`, '復原', () => { S.hidden.delete(id); ls.set('cal.hiddenP', [...S.hidden]); render(); });
+  S.hidden.add(id); savePrefs(); render();
+  toast(`已隱藏「${p.name}」，設定裡可再打開`, '復原', () => { S.hidden.delete(id); savePrefs(); render(); });
 }
 cap.addEventListener('input', preview);
 addEventListener('keydown', e => {
@@ -1034,8 +1074,8 @@ function renderSettings() {
   $('projEdit').innerHTML = projects().map((p, i, all) => `<div class="prow" data-proj="${esc(p.id)}">
     <span class="pord"><button class="ib2" data-pmove="-1" aria-label="「${esc(p.name)}」往上" ${i === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button><button class="ib2" data-pmove="1" aria-label="「${esc(p.name)}」往下" ${i === all.length - 1 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></span>
     <input type="color" value="${okColor(p.color)}" aria-label="顏色">
-    <label class="pname"><input type="text" value="${esc(p.name)}" aria-label="專案名稱（可直接修改）" title="點一下就能改名"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></label>
-    <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
+    <label class="pname" data-v="${esc(p.name)}"><textarea rows="1" aria-label="專案名稱（可直接修改）" title="點一下就能改名" enterkeyhint="done">${esc(p.name)}</textarea><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></label>
+    <label class="pshow"><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
     ${p.id === 'p-todo' ? '' : `<select class="pmerge" aria-label="把「${esc(p.name)}」併入別的專案"><option value="">併入…</option>${projects().filter(q => q.id !== p.id).map(q => `<option value="${esc(q.id)}">${esc(q.name)}</option>`).join('')}</select>`}
     ${p.id === 'p-todo' ? '<span class="pdx" title="預設專案不能刪"></span>' : `<button class="pdx" data-pdelete aria-label="刪除專案「${esc(p.name)}」" title="刪除專案"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`}
     <div class="pask" hidden></div></div>`).join('');
@@ -1073,16 +1113,19 @@ $('projEdit').addEventListener('change', e => {
   const id = row.dataset.proj;
   if (e.target.classList.contains('pmerge')) { if (e.target.value) mergeProject(id, e.target.value); renderSettings(); return; }
   if (e.target.type === 'color') saveProj(id, { color: e.target.value });
-  else if (e.target.type === 'text') { const n = e.target.value.trim(); if (n) saveProj(id, { name: n }); }
-  else if (e.target.type === 'checkbox') { e.target.checked ? S.hidden.delete(id) : S.hidden.add(id); ls.set('cal.hiddenP', [...S.hidden]); render(); }
+  else if (e.target.type === 'textarea') { const n = e.target.value.replace(/\s+/g, ' ').trim(); if (n) saveProj(id, { name: n }); }
+  else if (e.target.type === 'checkbox') { e.target.checked ? S.hidden.delete(id) : S.hidden.add(id); savePrefs(); render(); }
 });
+// 專案名稱的欄位跟著字數長高，名字永遠整個看得到；按 Enter 就是改好了
+$('projEdit').addEventListener('input', e => { if (e.target.matches('.pname textarea')) e.target.parentElement.dataset.v = e.target.value; });
+$('projEdit').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.target.matches('.pname textarea')) { e.preventDefault(); e.target.blur(); } });
 $('addProj2').onclick = () => {
   newProject(); renderSettings();
-  const inputs = $('projEdit').querySelectorAll('input[type=text]');
+  const inputs = $('projEdit').querySelectorAll('.pname textarea');
   inputs[inputs.length - 1]?.select();
 };
 $('addProj').onclick = () => { renderSettings(); $('settings').hidden = false; $('addProj2').click(); };
-$('defProj').addEventListener('change', e => { S.defProj = e.target.value; ls.set('cal.defP', S.defProj); preview(); render(); });
+$('defProj').addEventListener('change', e => { S.defProj = e.target.value; savePrefs(); preview(); render(); });
 $('setBtn').onclick = () => { renderSettings(); $('settings').hidden = false; };
 $('sClose').onclick = () => closeSheet('settings');
 $('settings').addEventListener('click', e => { if (e.target === $('settings')) closeSheet('settings'); });
@@ -1314,7 +1357,7 @@ async function gPull(force) {
   const [a, b] = monthRange();
   const key = a + b;
   if (G.cals.length) gInbox();
-  if (!force && Date.now() - (G.pulled.get(key) || 0) < 10 * 60000) return;
+  if (!force && Date.now() - (G.pulled.get(key) || 0) < 45000) return;
   G.busy = true; setG('正在讀取 Google 行事曆…');
   try {
     if (!G.cals.length || force) {
@@ -1326,7 +1369,9 @@ async function gPull(force) {
     const byG = new Map();
     for (const x of S.items.values()) if (x.ext?.gcalId) byG.set(x.ext.gcalId, x);
     let n = 0;
+    const bad = [];
     for (const [i, c] of G.cals.entries()) {
+     try {
       if (G.off.has(c.id) || isInboxCal(c) || calRemoved(c.id)) continue;
       const proj = calProject(c, i);
       const seen = new Set();
@@ -1350,11 +1395,13 @@ async function gPull(force) {
       for (const x of [...S.items.values()]) {
         if (x.source === 'gcal' && x.ext?.gcalCal === c.id && !x.gNeed && x.date >= a && x.date < b && !seen.has(x.ext.gcalId)) { del(x.id, true); n++; }
       }
+     } catch (e) { if (e.status === 401) throw e; console.warn('讀不到日曆', c.summary, e); bad.push(c.summary); } // 一個日曆讀不到，其他的照讀
     }
-    G.pulled.set(key, Date.now());
+    if (!bad.length) G.pulled.set(key, Date.now());
+    dropCopies();
     saveLocal(); render();
     setTimeout(gInbox, 0);
-    setG(`已同步，${new Date().toTimeString().slice(0, 5)} 更新${n ? `（${n} 項有變動）` : ''}`);
+    setG(`已同步，${new Date().toTimeString().slice(0, 5)} 更新${n ? `（${n} 項有變動）` : ''}${bad.length ? `；這些日曆讀不到，稍後再試：${bad.join('、')}` : ''}`);
   } catch (e) {
     console.warn('讀取 Google 行事曆失敗', e);
     setG(e.status === 401 ? '需要重新登入 Google。' : '讀取 Google 行事曆失敗：' + errText(e));
@@ -1432,9 +1479,9 @@ document.addEventListener('change', e => {
     const id = c.dataset.gcal;
     if (c.checked) G.off.delete(id);
     else { G.off.add(id); for (const x of [...S.items.values()]) if (x.source === 'gcal' && x.ext?.gcalCal === id) del(x.id, true); }
-    ls.set('cal.gOff', [...G.off]); G.pulled.clear(); gPullSoon();
+    savePrefs(); G.pulled.clear(); gPullSoon();
   }
-  if (e.target.id === 'gTarget') { G.target = e.target.value; ls.set('cal.gTarget', G.target); }
+  if (e.target.id === 'gTarget') { G.target = e.target.value; savePrefs(); }
 });
 document.addEventListener('click', e => { if (e.target.id === 'gNow') { G.pulled.clear(); gPull(true).then(gPush); } });
 async function initGoogle() {
@@ -1446,7 +1493,7 @@ async function initGoogle() {
     ls.set('cal.gBackfill', true); saveLocal();
   }
   await gPull(true); await gPush();
-  setInterval(() => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } }, 5 * 60000);
+  setInterval(() => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } }, 2 * 60000);
   setInterval(() => { if (document.visibilityState === 'visible' && G.cals.length) gInbox(); }, 60000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } });
 }
@@ -1465,6 +1512,20 @@ function migrate() {
   }
   if (n) { saveLocal(); render(); }
 }
+
+// ───────── 有新版就自動換上（手機的 App 常常只是從背景叫回來，不會自己重新載入）─────────
+let verAt = Date.now();
+async function checkVersion() {
+  if (document.visibilityState !== 'visible' || !navigator.onLine || Date.now() - verAt < 5 * 60000) return;
+  verAt = Date.now();
+  try {
+    const re = /app\.js\?v=(\d+)/, mine = document.querySelector('script[src*="app.js"]')?.src.match(re)?.[1];
+    const live = (await (await fetch('index.html', { cache: 'no-store' })).text()).match(re)?.[1];
+    if (mine && live && +live > +mine && !isTyping() && !S.dragging) { saveLocal(); location.reload(); }
+  } catch {}
+}
+document.addEventListener('visibilitychange', checkVersion);
+setInterval(checkVersion, 10 * 60000);
 
 // ───────── 啟動 ─────────
 let wasNarrow = narrow();
