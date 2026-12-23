@@ -31,7 +31,7 @@ const DEFAULT_PROJECTS = [{ id: 'p-todo', kind: 'project', name: '要做的事�
 
 const S = {
   items: new Map(ls.get('cal.items', []).map(x => [x.id, x])),
-  view: todayStr(), mode: 'month', tab: 'cal', base: null, extra: 1,
+  view: todayStr(), mode: 'month', drawer: null, base: null, extra: 1,
   hidden: new Set(ls.get('cal.hiddenP', [])),
   closed: new Set(ls.get('cal.closedP', [])),
   defProj: ls.get('cal.defP', 'p-todo'),
@@ -276,16 +276,14 @@ function line(it, o = {}) {
 function render() {
   if (S.dragging) return;
   const b = document.body;
-  b.dataset.tab = S.tab; b.dataset.mode = S.mode;
-  $('tabCal').setAttribute('aria-selected', S.tab === 'cal');
-  $('tabInbox').setAttribute('aria-selected', S.tab === 'inbox');
+  b.dataset.mode = S.mode; b.dataset.drawer = narrow() && S.drawer || '';
   $('mMonth').setAttribute('aria-selected', S.mode === 'month');
   $('mDay').setAttribute('aria-selected', S.mode === 'day');
   $('monthView').hidden = S.mode !== 'month';
   $('dayView').hidden = S.mode !== 'day';
   const all = tasks();
   fillCapProj();
-  renderInbox(all);
+  renderInbox(all); renderDayPane(all);
   if (S.mode === 'month') renderMonth(all); else renderDay(all);
 }
 
@@ -327,8 +325,6 @@ function renderInbox(all) {
       <div class="zone" data-drop="p" data-p="${esc(p.id)}">${body || '<div class="empty">沒有待辦</div>'}</div>
 </div>`;
   }).join('');
-  $('strip').innerHTML = undated.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(x => card(x)).join('');
-  $('stripWrap').hidden = !undated.length;
 }
 
 function setTitleMonth(ds) {
@@ -338,8 +334,8 @@ function setTitleMonth(ds) {
 function renderMonth(all) {
   if (!S.base) S.base = S.view.slice(0, 8) + '01';
   const mob = narrow();
-  const v = parseYmd(mob ? S.view.slice(0, 8) + '01' : S.base), y = v.getFullYear(), mo = v.getMonth();
-  const endD = new Date(y, mo + 1 + (mob ? 0 : S.extra), 0);
+  const v = parseYmd(S.base), y = v.getFullYear(), mo = v.getMonth();
+  const endD = new Date(y, mo + 1 + S.extra, 0);
   setTitleMonth(S.view);
   const td = todayStr();
   const byDate = new Map();
@@ -372,31 +368,35 @@ function renderMonth(all) {
       let cells = '', heads = '', lists = '';
       days.forEach((d, k) => {
         const ds = ymd(d);
-        const cls = ['cell', d.getMonth() % 2 && 'alt', ds === td && 'today', ds < td && 'past', (d.getDay() === 0 || d.getDay() === 6) && 'we', mob && d.getMonth() !== mo && 'out', mob && ds === S.sel && 'pick'].filter(Boolean).join(' ');
+        const cls = ['cell', d.getMonth() % 2 && 'alt', ds === td && 'today', ds < td && 'past', (d.getDay() === 0 || d.getDay() === 6) && 'we', mob && S.drawer === 'day' && ds === S.sel && 'pick'].filter(Boolean).join(' ');
         cells += `<div class="${cls}" data-col="${k}" style="grid-column:${k + 1};grid-row:1/-1"></div>`;
-        const o = mob && d.getMonth() !== mo ? ' o' : '';
-        heads += `<div class="dn${o}${ds === td ? ' td' : ''}${ds < td ? ' past' : ''}${d.getDate() === 1 ? ' m1' : ''}" data-goday="${ds}" style="grid-column:${k + 1};grid-row:1">${d.getDate() === 1 ? `<span class="ml">${d.getMonth() + 1}月</span>` : ''}<span class="num">${d.getDate()}</span></div>`;
+        heads += `<div class="dn${ds === td ? ' td' : ''}${ds < td ? ' past' : ''}${d.getDate() === 1 ? ' m1' : ''}" data-goday="${ds}" style="grid-column:${k + 1};grid-row:1">${d.getDate() === 1 ? `<span class="ml">${d.getMonth() + 1}月</span>` : ''}<span class="num">${d.getDate()}</span></div>`;
         const list = (byDate.get(ds) || []).filter(x => !(x.endDate && x.endDate > x.date));
-        lists += `<div class="dl${o}${ds < td ? ' past' : ''}" style="grid-column:${k + 1};grid-row:${lanes.length + 2}">${ds === td ? lateHtml : ''}${list.map(x => line(x)).join('')}</div>`;
+        lists += `<div class="dl${ds < td ? ' past' : ''}" style="grid-column:${k + 1};grid-row:${lanes.length + 2}">${ds === td ? lateHtml : ''}${list.map(x => line(x)).join('')}</div>`;
       });
       const bars = segs.map(g => line(g.x, { span: true, past: (g.x.endDate || g.x.date) < td, l: g.l, r: g.r, style: `grid-column:${g.c0 + 1}/${g.c1 + 2};grid-row:${g.lane + 2};` })).join('');
       h += `<div class="week" data-drop="w" data-ws="${ws}" style="grid-template-rows:auto ${'auto '.repeat(lanes.length)}1fr">${cells}${heads}${bars}${lists}</div>`;
     }
-    $('grid').innerHTML = h; $('mlist').innerHTML = '';
+    $('grid').innerHTML = h;
   }
-  if (mob) {
-    // 手機：月曆格子下面列出點選那天的全部事項
-    if (!S.sel || S.sel.slice(0, 7) !== S.view.slice(0, 7)) S.sel = td.slice(0, 7) === S.view.slice(0, 7) ? td : S.view.slice(0, 8) + '01';
-    let h = '';
-    {
-      const d = parseYmd(S.sel), ds = S.sel, list = byDate.get(ds) || [], i = d.getDate();
-      h += `<div class="mweek">${d.getMonth() + 1}月${i}日 週${WK[d.getDay()]}・${list.length ? list.length + ' 項' : '沒有事項'}</div>`;
-      const cls = ['mrow', ds === td && 'today', ds < td && 'past', (d.getDay() === 0 || d.getDay() === 6) && 'we'].filter(Boolean).join(' ');
-      h += `<div class="${cls}" data-drop="d" data-d="${ds}" id="row-${ds}"><div class="d" data-goday="${ds}"><b>${i}</b><small>週${WK[d.getDay()]}</small></div>
-        <div class="its">${ds === td ? lateHtml : ''}${list.length || (ds === td && late.length) ? list.map(x => line(x)).join('') : '<span class="none">點這裡新增</span>'}</div></div>`;
-    }
-    $('mlist').innerHTML = h;
-  }
+}
+// 手機：點某一天，從右邊滑出那天的全部事項
+function renderDayPane(all) {
+  const ds = S.sel; if (!ds) return;
+  const td = todayStr(), list = all.filter(x => x.date && x.date <= ds && (x.endDate || x.date) >= ds).sort(byTime);
+  const late = ds === td ? all.filter(x => x.kind !== 'event' && !x.done && x.date && (x.endDate || x.date) < td).sort((a, b) => a.date < b.date ? -1 : 1) : [];
+  $('dpTitle').textContent = short(ds);
+  $('dpSub').textContent = list.length ? list.length + ' 項' : '沒有事項';
+  $('dpList').dataset.d = ds;
+  $('dpList').innerHTML = (late.length ? `<div class="cap2 late">逾期未完成</div>${late.map(x => card(x, { showDate: true })).join('')}<div class="cap2">這一天</div>` : '')
+    + (list.map(x => card(x)).join('') || '<div class="empty">這天還沒有事項</div>');
+}
+// 手機右側滑出的面板：'inbox' 收件匣、'day' 當天事項、null 收起
+function setDrawer(d) {
+  if (S.drawer === d) return;
+  S.drawer = d; document.body.classList.remove('dwAway');
+  if (d) { const p = $(d === 'day' ? 'dayPane' : 'inboxPane'); p.scrollTop = 0; } else document.activeElement?.blur?.();
+  render();
 }
 
 function renderDay(all) {
@@ -575,7 +575,7 @@ cap.addEventListener('input', preview);
 addEventListener('keydown', e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
   if ((e.key === '/' && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) { e.preventDefault(); cap.focus(); cap.select(); }
-  if (e.key === 'Escape') { closeSheet('edit'); closeSheet('settings'); }
+  if (e.key === 'Escape') { closeSheet('edit'); closeSheet('settings'); setDrawer(null); }
   if (!typing && $('edit').hidden && $('settings').hidden) {
     if (e.key === 'ArrowLeft') $('prev').click();
     if (e.key === 'ArrowRight') $('next').click();
@@ -601,7 +601,6 @@ function slotClick(e) {
   let date = null, start = null;
   const wk = e.target.closest('.week');
   if (wk) { const r = wk.getBoundingClientRect(); date = shift(wk.dataset.ws, Math.max(0, Math.min(6, Math.floor((e.clientX - r.left) / r.width * 7)))); }
-  const row = e.target.closest('.mrow'); if (row) date = row.dataset.d;
   const sl = e.target.closest('.slot');
   if (sl) { date = S.view; const r = sl.getBoundingClientRect(); start = pad(sl.dataset.h) + ':' + (e.clientY > r.top + r.height / 2 ? '30' : '00'); }
   if (e.target.closest('#allZone')) date = S.view;
@@ -736,7 +735,7 @@ document.addEventListener('click', e => {
   const tog = e.target.closest('[data-tog]');
   if (tog) { const id = tog.dataset.tog; S.closed.has(id) ? S.closed.delete(id) : S.closed.add(id); ls.set('cal.closedP', [...S.closed]); render(); return; }
   const wkM = narrow() && e.target.closest('#grid .week');
-  if (wkM) { const d = cellDate(e.clientX, e.clientY); if (d) { if (d.slice(0, 7) !== S.view.slice(0, 7)) { S.view = S.base = d.slice(0, 8) + '01'; S.extra = 1; } S.sel = d; render(); gPullSoon(); } return; }
+  if (wkM) { const d = cellDate(e.clientX, e.clientY); if (d) { S.sel = d; setDrawer('day'); } return; }
   const gd = e.target.closest('[data-goday]');
   if (gd) { S.view = gd.dataset.goday; S.mode = 'day'; render(); scrollTo(0, 0); return; }
   const c = e.target.closest('.drag');
@@ -850,6 +849,20 @@ $('eDone').onclick = () => {
 $('eClose').onclick = () => closeSheet('edit');
 $('edit').addEventListener('click', e => { if (e.target === $('edit')) closeSheet('edit'); });
 
+// ───────── 手機右側面板：開關 ─────────
+$('scrim').onclick = () => setDrawer(null);
+$('dpClose').onclick = $('ibClose').onclick = () => setDrawer(null);
+$('dpAdd').onclick = e => { e.stopPropagation(); openQA(S.sel, null, 40, 90); };
+for (const id of ['inboxPane', 'dayPane']) {
+  let t0 = null;
+  $(id).addEventListener('touchstart', e => { t0 = narrow() && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+  $(id).addEventListener('touchend', e => {
+    if (!t0 || S.dragging) { t0 = null; return; }
+    const t = e.changedTouches[0], dx = t.clientX - t0.x, dy = t.clientY - t0.y; t0 = null;
+    if (dx > 70 && dx > Math.abs(dy) * 2) setDrawer(null); // 往右滑＝收起來
+  }, { passive: true });
+}
+
 // ───────── 導覽 ─────────
 function step(n) {
   if (S.mode === 'month') { S.base = shiftMonth(S.view, n); S.view = S.base; S.extra = 1; }
@@ -859,14 +872,14 @@ function step(n) {
 // 月覽往下捲：接著顯示下個月，標題跟著換
 let scT = 0;
 addEventListener('scroll', () => {
-  if (S.mode !== 'month' || scT || narrow()) return;
+  if (S.mode !== 'month' || scT || S.dragging) return;
   scT = requestAnimationFrame(() => {
     scT = 0;
     const hb = document.querySelector('header').getBoundingClientRect().bottom + 30;
-    const els = narrow() ? document.querySelectorAll('.mrow') : document.querySelectorAll('.week');
+    const els = document.querySelectorAll('.week');
     for (const el of els) {
       if (el.getBoundingClientRect().bottom > hb) {
-        const ds = narrow() ? el.dataset.d : shift(el.dataset.ws, 3);
+        const ds = shift(el.dataset.ws, 3);
         const m = ds.slice(0, 8) + '01';
         if (S.view.slice(0, 7) !== m.slice(0, 7)) { S.view = m; setTitleMonth(m); gPullSoon(); }
         break;
@@ -885,11 +898,9 @@ $('grid').addEventListener('touchend', e => {
 }, { passive: true });
 $('prev').onclick = () => step(-1);
 $('next').onclick = () => step(1);
-$('goToday').onclick = () => { S.view = todayStr(); S.base = S.view.slice(0, 8) + '01'; S.extra = 1; render(); scrollTo(0, 0); scrollToToday(); };
+$('goToday').onclick = () => { S.drawer = null; S.view = todayStr(); S.base = S.view.slice(0, 8) + '01'; S.extra = 1; render(); scrollTo(0, 0); scrollToToday(); };
 $('mMonth').onclick = () => { S.mode = 'month'; S.base = S.view.slice(0, 8) + '01'; S.extra = 1; render(); scrollTo(0, 0); };
 $('mDay').onclick = () => { S.mode = 'day'; if (S.view.slice(0, 7) !== todayStr().slice(0, 7)) S.view = S.view; render(); };
-$('tabCal').onclick = () => { S.tab = 'cal'; render(); };
-$('tabInbox').onclick = () => { S.tab = 'inbox'; render(); };
 $('moveLate').onclick = () => {
   const td = todayStr();
   const was = tasks().filter(x => x.date && x.date < td && !x.done && x.kind !== 'event').map(x => ({ ...x }));
@@ -897,7 +908,7 @@ $('moveLate').onclick = () => {
   toast('逾期事項都移到今天了', '復原', () => was.forEach(x => put(x)));
 };
 function scrollToToday() {
-  if (S.mode === 'month' && narrow()) { S.sel = todayStr(); render(); }
+  if (S.mode === 'month' && narrow()) [...document.querySelectorAll('.week')].find(w => w.dataset.ws <= todayStr() && shift(w.dataset.ws, 6) >= todayStr())?.scrollIntoView({ block: 'nearest' });
   else if (S.mode === 'day') document.querySelector('.now')?.closest('.hr')?.scrollIntoView({ block: 'center' });
 }
 let lastDay = todayStr();
@@ -912,7 +923,9 @@ function beginDrag(el, x, y) {
   if (g.classList.contains('it')) g.style.background = 'var(--surface)';
   document.body.append(g);
   el.classList.add('lifting');
-  drag = { id: el.dataset.id, g, el, dx: Math.min(x - r.left, 40), dy: y - r.top, x, y, target: null };
+  drag = { id: el.dataset.id, g, el, dx: Math.min(x - r.left, 40), dy: y - r.top, x, y, x0: x, target: null };
+  // 手機：縮小、浮在手指上方，才看得到要放到哪一天
+  if (narrow()) { g.style.width = '170px'; drag.dy = g.offsetHeight + 16; }
   S.dragging = true;
   document.body.classList.add('dragging');
   try { navigator.vibrate?.(12); } catch {}
@@ -922,6 +935,7 @@ function beginDrag(el, x, y) {
 function clearOver() { document.querySelectorAll('.over').forEach(el => { el.classList.remove('over', 'half-a', 'half-b'); el.querySelector('.drophint')?.remove(); }); }
 function moveDrag(x, y) {
   drag.x = x; drag.y = y;
+  if (narrow() && S.drawer && drag.x0 - x > 40) document.body.classList.add('dwAway'); // 往左拖出來：面板讓開，露出月曆
   drag.g.style.transform = `translate(${x - drag.dx}px,${y - drag.dy}px)`;
   const el = document.elementFromPoint(x, y)?.closest('[data-drop]');
   clearOver(); drag.target = null;
@@ -954,8 +968,9 @@ function autoScroll() {
   if (drag.y < top) dy = -Math.ceil((top - drag.y) / 6);
   else if (drag.y > H - 70) dy = Math.ceil((drag.y - (H - 70)) / 6);
   if (dy) {
-    const pane = $('inboxPane'), r = pane.getBoundingClientRect();
-    const inPane = !narrow() && drag.x >= r.left && drag.x <= r.right;
+    const open = narrow() && S.drawer && !document.body.classList.contains('dwAway');
+    const pane = $(open && S.drawer === 'day' ? 'dayPane' : 'inboxPane'), r = pane.getBoundingClientRect();
+    const inPane = (!narrow() || open) && drag.x >= r.left && drag.x <= r.right;
     (inPane ? pane : document.scrollingElement).scrollBy(0, dy);
     moveDrag(drag.x, drag.y);
   }
@@ -968,6 +983,7 @@ function endDrag(cancel) {
   g.remove(); el.classList.remove('lifting'); clearOver();
   document.body.classList.remove('dragging');
   drag = null; S.dragging = false;
+  if (document.body.classList.contains('dwAway')) { document.body.classList.remove('dwAway'); if (!cancel && target) S.drawer = null; }
   justDragged = true; setTimeout(() => { justDragged = false; }, 400);
   if (!cancel && target) applyDrop(id, target); else render();
 }
@@ -1531,13 +1547,12 @@ setInterval(checkVersion, 10 * 60000);
 let wasNarrow = narrow();
 addEventListener('resize', () => { if (narrow() !== wasNarrow) { wasNarrow = narrow(); render(); } });
 const hot = null;
-hot?.snapshot?.(() => ({ draft: cap.value, view: S.view, mode: S.mode, tab: S.tab, edit: editing && !$('edit').hidden ? { id: editing, v: editValues() } : null }));
+hot?.snapshot?.(() => ({ draft: cap.value, view: S.view, mode: S.mode, edit: editing && !$('edit').hidden ? { id: editing, v: editValues() } : null }));
 function start(data) {
   data = data || {};
   if (data.draft) cap.value = data.draft;
   if (data.view) S.view = data.view;
   if (data.mode) S.mode = data.mode;
-  if (data.tab) S.tab = data.tab;
   migrate(); render(); preview(); setSync();
   if (data.edit?.id) openEdit(data.edit.id, data.edit.v);
   if (!data.view) requestAnimationFrame(scrollToToday);
@@ -1552,7 +1567,7 @@ hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
 // collapse / expand inbox column on desktop
 { const b = $('inbTog'); const set = off => { document.body.classList.toggle('inbOff', off); b.setAttribute('aria-pressed', String(!off)); b.setAttribute('aria-label', off ? '展開收件匣' : '收合收件匣'); localStorage.setItem('cal.inbOff', off ? '1' : ''); };
   set(localStorage.getItem('cal.inbOff') === '1');
-  b.addEventListener('click', () => { set(!document.body.classList.contains('inbOff')); if (S.mode === 'month' || !S.mode) render(); }); }
+  b.addEventListener('click', () => { if (narrow()) { setDrawer(S.drawer === 'inbox' ? null : 'inbox'); return; } set(!document.body.classList.contains('inbOff')); if (S.mode === 'month' || !S.mode) render(); }); }
 
 
 
