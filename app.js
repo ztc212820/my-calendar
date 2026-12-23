@@ -104,6 +104,7 @@ const DRV = 'https://www.googleapis.com/drive/v3/files', UPL = 'https://www.goog
 const D = { fileId: ls.get('d.file', null), busy: false, again: false, last: 0 };
 S.tomb = new Map(ls.get('cal.tomb', []));
 const inDrive = x => !(x.source === 'gcal' && x.kind !== 'project');
+const needsOwn = x => x.source === 'gcal' && (x.kind === 'task' || (x.kind === 'event' && (!!x.done || !!x.parentId)));
 function saveLocal() { ls.set('cal.items', [...S.items.values()]); ls.set('cal.tomb', [...S.tomb]); }
 let slT;
 const saveLocalSoon = () => { clearTimeout(slT); slT = setTimeout(saveLocal, 300); };
@@ -113,6 +114,8 @@ const G_FIELDS = ['title', 'date', 'endDate', 'start', 'end', 'done', 'notes', '
 const gPushable = x => (x.kind === 'task' || x.kind === 'event') && x.source !== 'google';
 function put(item, quiet, fromG) {
   const prev = S.items.get(item.id);
+  // Google 行程一旦改成待辦、打勾或掛到大項底下，Google 記不住這些，就改由 App 自己保存，才會同步到其他裝置
+  if (item.source === 'gcal' && item.kind !== 'project' && (needsOwn(item) || (prev && inDrive(prev)))) item.source = 'manual';
   if (!fromG && gPushable(item) && (!prev || G_FIELDS.some(f => (prev[f] ?? null) !== (item[f] ?? null)))) { item.gNeed = true; gSoon(); }
   item.updatedAt = Date.now();
   S.items.set(item.id, item); S.tomb.delete(item.id);
@@ -178,7 +181,7 @@ async function driveSync() {
     const ids = new Set([...Object.keys(ri), ...[...S.items.values()].filter(inDrive).map(x => x.id)]);
     let changedHere = false, changedThere = false;
     for (const id of ids) {
-      const a = S.items.get(id), b = ri[id];
+      const loc = S.items.get(id), a = loc && inDrive(loc) ? loc : undefined, b = ri[id]; // 從 Google 讀來的那份不算，以雲端存的為準
       const pick = !a ? { ...b, gNeed: false } : !b ? a : (b.updatedAt || 0) > (a.updatedAt || 0) ? { ...b, gNeed: false } : a;
       if ((tomb.get(id) || 0) >= (pick.updatedAt || 0)) { if (a) changedHere = true; if (b) changedThere = true; continue; }
       merged.set(id, pick);
@@ -1398,7 +1401,7 @@ async function gPull(force) {
           if (!ev?.id || ev.status === 'cancelled') continue;
           seen.add(ev.id);
           const d = evDate(ev); if (!d) continue;
-          const old = byG.get(ev.id);
+          const was = byG.get(ev.id), old = was && (S.items.get(was.id) || was);
           if (old && old.source !== 'gcal') continue; // 這是 App 自己備份上去的，不重複
           if (old?.gNeed) continue; // 本機還有沒推上去的修改
           const nx = { ...(old || { id: 'gce-' + String(ev.id).replace(/[^A-Za-z0-9_\-.~:@+]/g, '').slice(0, 150), createdAt: Date.now() }),
@@ -1518,6 +1521,7 @@ async function initGoogle() {
 function migrate() {
   const all = [...S.items.values()];
   let n = 0;
+  for (const x of all) if (needsOwn(x)) { put({ ...x }, true, true); n++; } // 以前只存在這台的，補上去同步
   for (const x of all) {
     if ((x.kind === 'task' || x.kind === 'event') && !x.projectId) { put({ ...x, projectId: 'p-todo' }, true); n++; }
     const m = !x.parentId && typeof x.notes === 'string' && x.notes.match(/^「(.+)」的子工作$/);
