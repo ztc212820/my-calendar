@@ -1074,8 +1074,8 @@ function renderSettings() {
   $('projEdit').innerHTML = projects().map((p, i, all) => `<div class="prow" data-proj="${esc(p.id)}">
     <span class="pord"><button class="ib2" data-pmove="-1" aria-label="「${esc(p.name)}」往上" ${i === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button><button class="ib2" data-pmove="1" aria-label="「${esc(p.name)}」往下" ${i === all.length - 1 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></span>
     <input type="color" value="${okColor(p.color)}" aria-label="顏色">
-    <label class="pname"><input type="text" value="${esc(p.name)}" aria-label="專案名稱（可直接修改）" title="點一下就能改名"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></label>
-    <label><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
+    <label class="pname" data-v="${esc(p.name)}"><textarea rows="1" aria-label="專案名稱（可直接修改）" title="點一下就能改名" enterkeyhint="done">${esc(p.name)}</textarea><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></label>
+    <label class="pshow"><input type="checkbox" ${S.hidden.has(p.id) ? '' : 'checked'}> 顯示</label>
     ${p.id === 'p-todo' ? '' : `<select class="pmerge" aria-label="把「${esc(p.name)}」併入別的專案"><option value="">併入…</option>${projects().filter(q => q.id !== p.id).map(q => `<option value="${esc(q.id)}">${esc(q.name)}</option>`).join('')}</select>`}
     ${p.id === 'p-todo' ? '<span class="pdx" title="預設專案不能刪"></span>' : `<button class="pdx" data-pdelete aria-label="刪除專案「${esc(p.name)}」" title="刪除專案"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`}
     <div class="pask" hidden></div></div>`).join('');
@@ -1113,12 +1113,15 @@ $('projEdit').addEventListener('change', e => {
   const id = row.dataset.proj;
   if (e.target.classList.contains('pmerge')) { if (e.target.value) mergeProject(id, e.target.value); renderSettings(); return; }
   if (e.target.type === 'color') saveProj(id, { color: e.target.value });
-  else if (e.target.type === 'text') { const n = e.target.value.trim(); if (n) saveProj(id, { name: n }); }
+  else if (e.target.type === 'textarea') { const n = e.target.value.replace(/\s+/g, ' ').trim(); if (n) saveProj(id, { name: n }); }
   else if (e.target.type === 'checkbox') { e.target.checked ? S.hidden.delete(id) : S.hidden.add(id); savePrefs(); render(); }
 });
+// 專案名稱的欄位跟著字數長高，名字永遠整個看得到；按 Enter 就是改好了
+$('projEdit').addEventListener('input', e => { if (e.target.matches('.pname textarea')) e.target.parentElement.dataset.v = e.target.value; });
+$('projEdit').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.target.matches('.pname textarea')) { e.preventDefault(); e.target.blur(); } });
 $('addProj2').onclick = () => {
   newProject(); renderSettings();
-  const inputs = $('projEdit').querySelectorAll('input[type=text]');
+  const inputs = $('projEdit').querySelectorAll('.pname textarea');
   inputs[inputs.length - 1]?.select();
 };
 $('addProj').onclick = () => { renderSettings(); $('settings').hidden = false; $('addProj2').click(); };
