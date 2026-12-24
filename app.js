@@ -52,25 +52,30 @@ const parentOf = it => it.parentId ? S.items.get(it.parentId) : null;
 // CLIENT_ID 是這個 App 在 Google Cloud「my-calendar」專案的身分，不是密碼，可以公開。
 const CLIENT_ID = window.CAL_CONFIG?.clientId || '';
 const SCOPES = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.appdata';
-const AUTH = { token: ls.get('g.tok', null), exp: ls.get('g.exp', 0) };
+// 記事本的照片要放在雲端硬碟看得到的資料夾：只能碰 App 自己建立的檔案，看不到其他檔案。第一次用記事本時才問
+const FILES_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const AUTH = { token: ls.get('g.tok', null), exp: ls.get('g.exp', 0), scope: ls.get('g.scope', '') };
 const authOk = () => !!AUTH.token && Date.now() < AUTH.exp;
 function authFromHash() {
   if (!location.hash || !/access_token=|error=/.test(location.hash)) return;
   const p = new URLSearchParams(location.hash.slice(1));
   const st = sessionStorage.getItem('g.state');
   history.replaceState(null, '', location.pathname + location.search);
+  const asked = sessionStorage.getItem('g.files') === '1'; sessionStorage.removeItem('g.files');
   if (p.get('state') !== st) { ls.set('g.silentFail', Date.now()); return; }
   sessionStorage.removeItem('g.state');
   if (p.get('access_token')) {
     AUTH.token = p.get('access_token'); AUTH.exp = Date.now() + (Math.max(60, +p.get('expires_in') || 3600) - 120) * 1000;
     ls.set('g.tok', AUTH.token); ls.set('g.exp', AUTH.exp); ls.set('g.everIn', true);
+    AUTH.scope = p.get('scope') ?? (asked ? FILES_SCOPE : ''); ls.set('g.scope', AUTH.scope); ls.set('g.files', AUTH.scope.includes(FILES_SCOPE));
   } else if (p.get('error')) ls.set('g.silentFail', Date.now());
 }
-function signIn(silent) {
+function signIn(silent, files) {
   if (!CLIENT_ID) { toast('還沒設定 Google 登入'); return; }
-  saveLocal();
-  const st = uid(); sessionStorage.setItem('g.state', st);
-  const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: location.origin + location.pathname, response_type: 'token', scope: SCOPES, state: st, include_granted_scopes: 'true' });
+  noteFlush(); saveLocal();
+  files = files || ls.get('g.files', false);
+  const st = uid(); sessionStorage.setItem('g.state', st); sessionStorage.setItem('g.files', files ? '1' : '');
+  const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: location.origin + location.pathname, response_type: 'token', scope: SCOPES + (files ? ' ' + FILES_SCOPE : ''), state: st, include_granted_scopes: 'true' });
   if (silent) q.set('prompt', 'none');
   // 同一個瀏覽器登了好幾個 Google 帳號時，指定上次用的那個，安靜登入才不會失敗
   if (ls.get('g.hint', '')) q.set('login_hint', ls.get('g.hint', ''));
@@ -79,7 +84,7 @@ function signIn(silent) {
 // 正在輸入或開著編輯視窗：這時不要自動換頁，免得打到一半的字不見
 function isTyping() {
   const a = document.activeElement;
-  return !$('edit').hidden || !$('settings').hidden || !!$('qa') || !!$('cap').value.trim() || (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && !!a.value);
+  return !$('edit').hidden || !$('settings').hidden || !$('noteEd').hidden || !$('phView').hidden || !!$('qa') || !!$('cap').value.trim() || (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && !!a.value);
 }
 function needSignIn() {
   if (!navigator.onLine) { setSync('offline'); return; } // 沒網路時不要跳去登入頁
@@ -117,6 +122,8 @@ function put(item, quiet, fromG) {
   // Google 行程一旦改成待辦、打勾或掛到大項底下，Google 記不住這些，就改由 App 自己保存，才會同步到其他裝置
   if (item.source === 'gcal' && item.kind !== 'project' && (needsOwn(item) || (prev && inDrive(prev)))) item.source = 'manual';
   if (!fromG && gPushable(item) && (!prev || G_FIELDS.some(f => (prev[f] ?? null) !== (item[f] ?? null)))) { item.gNeed = true; gSoon(); }
+  if (item.kind === 'note') noteTouch(item.id);
+  if (item.kind === 'project' && prev && prev.name !== item.name) { const n = notes().find(x => x.projectId === item.id); if (n) noteTouch(n.id); } // 專案改名，雲端硬碟的資料夾也改
   item.updatedAt = Date.now();
   S.items.set(item.id, item); S.tomb.delete(item.id);
   if (inDrive(item)) { S.dirty = true; driveSoon(); }
@@ -286,7 +293,7 @@ function render() {
   $('dayView').hidden = S.mode !== 'day';
   const all = tasks();
   fillCapProj();
-  renderInbox(all); renderDayPane(all);
+  renderInbox(all); renderDayPane(all); renderNotes();
   if (S.mode === 'month') renderMonth(all); else renderDay(all);
 }
 
@@ -394,11 +401,11 @@ function renderDayPane(all) {
   $('dpList').innerHTML = (late.length ? `<div class="cap2 late">逾期未完成</div>${late.map(x => card(x, { showDate: true })).join('')}<div class="cap2">這一天</div>` : '')
     + (list.map(x => card(x)).join('') || '<div class="empty">這天還沒有事項</div>');
 }
-// 手機右側滑出的面板：'inbox' 收件匣、'day' 當天事項、null 收起
+// 手機右側滑出的面板：'inbox' 收件匣、'notes' 記事本、'day' 當天事項、null 收起
 function setDrawer(d) {
   if (S.drawer === d) return;
   S.drawer = d; document.body.classList.remove('dwAway');
-  if (d) { const p = $(d === 'day' ? 'dayPane' : 'inboxPane'); p.scrollTop = 0; } else document.activeElement?.blur?.();
+  if (d) { const p = $({ day: 'dayPane', notes: 'notesPane' }[d] || 'inboxPane'); p.scrollTop = 0; } else document.activeElement?.blur?.();
   render();
 }
 
@@ -555,15 +562,16 @@ function deleteProject(id, mode) {
   const p = projects().find(x => x.id === id); if (!p || id === 'p-todo') return;
   const pc = { ...p };
   const own = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === id && x.source !== 'gcal').map(x => ({ ...x }));
-  if (mode === 'move') own.forEach(x => put({ ...x, projectId: 'p-todo' }, true));
-  else own.forEach(x => del(x.id));
+  // 筆記和照片是紀錄，不跟著待辦刪掉，一律移到「要做的事情」
+  own.forEach(x => { if (mode === 'move' || x.kind === 'note') put({ ...x, projectId: 'p-todo' }, true); else del(x.id); });
+  const nt = own.filter(x => x.kind === 'note').length, td = own.length - nt;
   if (p.source === 'gcal') {
     put({ ...p, removed: true }, true);
     for (const x of [...S.items.values()]) if (x.source === 'gcal' && x.ext?.gcalCal === p.ext?.gcalCalId) del(x.id, true);
   } else del(id);
   if (S.defProj === id) { S.defProj = 'p-todo'; savePrefs(); }
   saveLocal(); render(); if (!$('settings').hidden) renderSettings();
-  toast(`已刪除「${p.name}」${own.length ? (mode === 'move' ? `，${own.length} 項移到「要做的事情」` : `和 ${own.length} 項待辦`) : ''}`, '復原', () => {
+  toast(`已刪除「${p.name}」${td ? (mode === 'move' ? `，${td} 項移到「要做的事情」` : `和 ${td} 項待辦`) : ''}${nt ? `，${nt} 則筆記移到「要做的事情」` : ''}`, '復原', () => {
     put({ ...pc, removed: false }, true); own.forEach(x => put(x, true)); saveLocal(); render();
     if (!$('settings').hidden) renderSettings(); if (p.source === 'gcal') { G.pulled.clear(); gPullSoon(); }
   });
@@ -856,7 +864,7 @@ $('edit').addEventListener('click', e => { if (e.target === $('edit')) closeShee
 $('scrim').onclick = () => setDrawer(null);
 $('dpClose').onclick = $('ibClose').onclick = () => setDrawer(null);
 $('dpAdd').onclick = e => { e.stopPropagation(); openQA(S.sel, null, 40, 90); };
-for (const id of ['inboxPane', 'dayPane']) {
+for (const id of ['inboxPane', 'dayPane', 'notesPane']) {
   let t0 = null;
   $(id).addEventListener('touchstart', e => { t0 = narrow() && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
   $(id).addEventListener('touchend', e => {
@@ -1107,9 +1115,10 @@ $('projEdit').addEventListener('click', e => {
   const row = e.target.closest('[data-proj]');
   if (e.target.closest('[data-pdelete]')) {
     const id = row.dataset.proj, p = projects().find(x => x.id === id); if (!p) return;
-    const n = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === id && x.source !== 'gcal').length;
+    const n = [...S.items.values()].filter(x => x.kind !== 'project' && x.kind !== 'note' && x.projectId === id && x.source !== 'gcal').length;
+    const nn = notes().filter(x => x.projectId === id).length;
     const ask = row.querySelector('.pask'); ask.hidden = false;
-    ask.innerHTML = `<span>刪除「${esc(p.name)}」？${p.source === 'gcal' ? '（只從 App 移除、停止同步，Google 上的日曆和行程不會動）' : ''}</span>` +
+    ask.innerHTML = `<span>刪除「${esc(p.name)}」？${p.source === 'gcal' ? '（只從 App 移除、停止同步，Google 上的日曆和行程不會動）' : ''}${nn ? `（${nn} 則筆記會移到「要做的事情」）` : ''}</span>` +
       (n ? `<button class="btn" data-pdo="move">${n} 項待辦移到「要做的事情」</button><button class="btn danger" data-pdo="all">連 ${n} 項待辦一起刪</button>` : `<button class="btn danger" data-pdo="all">刪除</button>`) +
       `<button class="btn" data-pdo="no">取消</button>`;
     return;
@@ -1533,6 +1542,398 @@ function migrate() {
   if (n) { saveLocal(); render(); }
 }
 
+// ───────── 記事本：文字＋照片，依專案分類 ─────────
+// 筆記（kind note）和照片紀錄（kind photo）跟待辦一起同步；照片本身和一份文字檔放在雲端硬碟看得到的資料夾：
+//   我的行事曆記事本／專案名稱／2026-01-31 標題.txt、2026-01-31 標題 143205.jpg
+// 照片不進手機相簿。還沒上傳完的先暫存在這台（IndexedDB），上傳成功就刪掉。
+const NOTE_ROOT = '我的行事曆記事本', PH_MAX = 2048;
+const N = { ed: null, dirty: false, q: '', html: '', full: new Map(), thumb: new Map(), mem: new Map(), pend: new Set(), dirs: new Map(), root: ls.get('n.root', null),
+  busy: false, again: false, err: '', closed: new Set(ls.get('n.closed', [])), showHidden: false, view: null, shot: null, load: [], loading: 0 };
+const hasFiles = () => AUTH.scope.includes(FILES_SCOPE);
+const notes = () => [...S.items.values()].filter(x => x.kind === 'note');
+const photosOf = id => [...S.items.values()].filter(x => x.kind === 'photo' && x.noteId === id).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+const noteHead = n => (n.title || '').trim() || (n.text || '').trim().split('\n')[0].slice(0, 40);
+
+// 這台裝置的暫存區：blob＝等待上傳的照片、thumb＝小縮圖
+const idb = new Promise(res => {
+  try {
+    const r = indexedDB.open('cal-notes', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('blob'); r.result.createObjectStore('thumb'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => res(null);
+  } catch { res(null); }
+});
+async function idbDo(store, mode, fn) {
+  const db = await idb; if (!db) throw new Error('no idb');
+  return new Promise((ok, no) => { const t = db.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); });
+}
+const idbGet = (s, k) => idbDo(s, 'readonly', o => o.get(k)).catch(() => undefined);
+const idbDel = (s, k) => idbDo(s, 'readwrite', o => o.delete(k)).catch(() => {});
+const toBlob = v => v ? new Blob([v], { type: 'image/jpeg' }) : null;
+
+// 縮小照片：長邊 2048，字和尺寸仍看得清楚；檔案約為原檔的十分之一
+async function shrink(src, max, q) {
+  const url = URL.createObjectURL(src);
+  try {
+    const im = new Image(); im.src = url; await im.decode();
+    const k = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+    const c = document.createElement('canvas'); c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height);
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+    if (!b) throw new Error('toBlob');
+    return b;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function keepThumb(id, blob) {
+  const t = await shrink(blob, 360, .72);
+  N.thumb.set(id, URL.createObjectURL(t));
+  t.arrayBuffer().then(b => idbDo('thumb', 'readwrite', o => o.put(b, id))).catch(() => {});
+}
+function keepFull(id, blob) {
+  if (!N.full.has(id)) N.full.set(id, URL.createObjectURL(blob));
+  for (const k of [...N.full.keys()].slice(0, -12)) { if (k === N.view) continue; URL.revokeObjectURL(N.full.get(k)); N.full.delete(k); }
+  return N.full.get(id);
+}
+async function addPhotos(noteId, files) {
+  let ok = 0, bad = 0, at = Math.max(Date.now(), ...photosOf(noteId).map(p => (p.createdAt || 0) + 1000)); // 一次選好幾張時每張差一秒，檔名才不會重複
+  for (const f of files) {
+    try {
+      const b = await shrink(f, PH_MAX, .85), id = 'ph-' + uid(), buf = await b.arrayBuffer();
+      try { await idbDo('blob', 'readwrite', o => o.put(buf, id)); }
+      catch (e) { console.warn('暫存失敗，先放記憶體', e); N.mem.set(id, b); }
+      N.pend.add(id);
+      await keepThumb(id, b);
+      put({ id, kind: 'photo', noteId, fileId: null, createdAt: at }, true);
+      ok++; at += 1000;
+    } catch (e) { console.warn('照片讀不進來', e); bad++; }
+  }
+  if (ok) { const n = S.items.get(noteId); if (n) put({ ...n }, true); saveLocal(); }
+  if (bad) toast(`${bad} 張照片讀不進來，請換成 JPG 或 PNG`);
+  renderNotes(); nSoon(100);
+}
+
+// ── 上傳到雲端硬碟 ──
+const nQueue = () => ls.get('n.q', []);
+function noteTouch(id) { const q = nQueue(); if (!q.includes(id)) { q.push(id); ls.set('n.q', q); } nSoon(); }
+function driveTrash(x) { ls.set('n.del', [...ls.get('n.del', []), { ...x, at: Date.now() }]); nSoon(11000); }
+let nT = 0, nAt = 0;
+function nSoon(ms = 3000) {
+  const at = Date.now() + ms;
+  if (nT && nAt <= at && ms > 3000) return; // 已經排了更早的一次，那次結束會再排
+  clearTimeout(nT); nAt = at; nT = setTimeout(() => { nT = 0; nWork(); }, ms);
+}
+const qs = v => String(v).replace(/[\\']/g, '\\$&');
+const prop = (k, v) => `appProperties has { key='${k}' and value='${qs(v)}' }`;
+const dFind = async q => (await gapi(`${DRV}?${new URLSearchParams({ q: q + ' and trashed=false', fields: 'files(id,name,parents,appProperties)', orderBy: 'createdTime', pageSize: '1000' })}`))?.files || [];
+const dPatch = (id, meta, qy = '') => gapi(`${DRV}/${id}?fields=id${qy}`, { method: 'PATCH', body: JSON.stringify(meta) });
+function dUpload(fileId, meta, blob, type) {
+  const bd = 'b' + uid();
+  const body = new Blob([`--${bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${bd}\r\nContent-Type: ${type}\r\n\r\n`, blob, `\r\n--${bd}--`]);
+  return gapi(`${UPL}${fileId ? '/' + fileId : ''}?uploadType=multipart&fields=id`, { method: fileId ? 'PATCH' : 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + bd }, body, signal: AbortSignal.timeout(180000) });
+}
+const clean = s => String(s || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+const FOLDER = 'application/vnd.google-apps.folder';
+async function noteRoot() {
+  if (N.dirs.has('')) return N.dirs.get('').id;
+  const f = (await dFind(`${prop('calRoot', '1')} and mimeType='${FOLDER}'`))[0]
+    || await gapi(`${DRV}?fields=id`, { method: 'POST', body: JSON.stringify({ name: NOTE_ROOT, mimeType: FOLDER, appProperties: { calRoot: '1' } }) });
+  N.dirs.set('', { id: f.id }); N.root = f.id; ls.set('n.root', f.id);
+  return f.id;
+}
+async function projFolder(pid) {
+  const p = projOf(pid), name = clean(p.name) || '未命名';
+  let d = N.dirs.get(p.id);
+  if (!d) {
+    const root = await noteRoot();
+    d = (await dFind(`${prop('calProj', p.id)} and mimeType='${FOLDER}'`))[0];
+    if (!d) d = { ...(await gapi(`${DRV}?fields=id`, { method: 'POST', body: JSON.stringify({ name, mimeType: FOLDER, parents: [root], appProperties: { calProj: p.id } }) })), name };
+    N.dirs.set(p.id, d);
+  }
+  if (d.name !== name) { await dPatch(d.id, { name }); d.name = name; }
+  return d.id;
+}
+const noteBase = n => ymd(new Date(n.createdAt || Date.now())) + ' ' + (clean(noteHead(n)) || '筆記');
+const photoName = (n, ph) => { const d = new Date(ph.createdAt); return `${noteBase(n)} ${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.jpg`; };
+async function uploadPhoto(id) {
+  const ph = S.items.get(id), n = ph && S.items.get(ph.noteId);
+  if (!ph || !n || ph.fileId) { if (ph?.fileId || Date.now() - (S.tomb.get(id) || Date.now()) > 20000) { await idbDel('blob', id); N.mem.delete(id); N.pend.delete(id); } return; }
+  const blob = N.mem.get(id) || toBlob(await idbGet('blob', id)); if (!blob) { N.pend.delete(id); return; }
+  const dir = await projFolder(n.projectId);
+  // 上次可能已經傳完、只是沒收到回覆：先找找看，才不會重複一張
+  const had = (await dFind(prop('photoId', id)))[0];
+  const r = had || await dUpload(null, { name: photoName(n, ph), parents: [dir], appProperties: { noteId: n.id, photoId: id } }, blob, 'image/jpeg');
+  if (!r?.id) throw new Error('沒有收到檔案編號');
+  keepFull(id, blob);
+  const cur = S.items.get(id);
+  if (cur) { put({ ...cur, fileId: r.id }, true); saveLocal(); } else driveTrash({ fileId: r.id });
+  await idbDel('blob', id); N.mem.delete(id); N.pend.delete(id);
+  noteTouch(n.id);
+}
+// 把筆記的文字存成 .txt，並讓照片的檔名、資料夾跟著標題和專案走
+async function mirrorNote(id) {
+  const n = S.items.get(id); if (!n) return;
+  const phs = photosOf(id), files = await dFind(prop('noteId', id));
+  const txt = files.find(f => f.appProperties?.t === 'txt');
+  if (!txt && !(n.title || '').trim() && !(n.text || '').trim()) { if (!files.length) return; }
+  const dir = await projFolder(n.projectId);
+  const move = f => (f.parents || []).includes(dir) ? '' : `&addParents=${dir}${f.parents?.length ? '&removeParents=' + f.parents.join(',') : ''}`;
+  for (const f of files) {
+    if (f === txt) continue;
+    const ph = phs.find(p => p.id === f.appProperties?.photoId); if (!ph) continue;
+    const name = photoName(n, ph), mv = move(f);
+    if (f.name !== name || mv) await dPatch(f.id, { name }, mv);
+  }
+  if (txt || (n.title || '').trim() || (n.text || '').trim()) {
+    const at = new Date(n.createdAt || Date.now());
+    const body = '\uFEFF' + [(n.title || '').trim(), `專案：${projOf(n.projectId).name}`, `日期：${ymd(at)} ${pad(at.getHours())}:${pad(at.getMinutes())}`, phs.length ? `照片：${phs.length} 張` : '', '', n.text || ''].filter((x, i) => x || i > 3).join('\r\n').replace(/\r?\n/g, '\r\n');
+    const meta = { name: noteBase(n) + '.txt', mimeType: 'text/plain' };
+    if (txt) { await dUpload(txt.id, meta, body, 'text/plain; charset=UTF-8'); const mv = move(txt); if (mv) await dPatch(txt.id, {}, mv); }
+    else await dUpload(null, { ...meta, parents: [dir], appProperties: { noteId: id, t: 'txt' } }, body, 'text/plain; charset=UTF-8');
+  }
+}
+const tryTrash = async id => { try { await dPatch(id, { trashed: true }); } catch (e) { if (e.status !== 404) throw e; } };
+async function nWork() {
+  if (N.busy) { N.again = true; return; }
+  if (!authOk() || !hasFiles() || !navigator.onLine) { nStat(); return; }
+  N.busy = true; N.again = false; N.err = ''; nStat();
+  const stop = e => e.status === 401 || e.status === 403 || !e.status; // 登入、權限、網路的問題：全部先停，不用一筆一筆試
+  let retry = false;
+  try {
+    for (const d of ls.get('n.del', [])) {
+      if (Date.now() - d.at < 10000) continue; // 留時間給「復原」
+      if (d.fileId) await tryTrash(d.fileId);
+      if (d.noteId) for (const f of await dFind(prop('noteId', d.noteId))) await tryTrash(f.id);
+      ls.set('n.del', ls.get('n.del', []).filter(x => !(x.at === d.at && x.fileId === d.fileId && x.noteId === d.noteId)));
+    }
+    for (const id of [...N.pend]) {
+      try { await uploadPhoto(id); } catch (e) { if (stop(e)) throw e; console.warn('照片上傳失敗', e); N.dirs.clear(); retry = true; }
+      renderNotes();
+    }
+    for (const id of nQueue()) {
+      ls.set('n.q', nQueue().filter(x => x !== id));
+      try { await mirrorNote(id); } catch (e) { ls.set('n.q', [...new Set([...nQueue(), id])]); if (stop(e)) throw e; console.warn('筆記存到雲端硬碟失敗', e); N.dirs.clear(); retry = true; }
+    }
+  } catch (e) {
+    console.warn('記事本同步失敗', e); retry = true;
+    if (e.status === 403 && /insufficient (authentication scope|permission)/i.test(e.message)) { AUTH.scope = AUTH.scope.replace(FILES_SCOPE, ''); ls.set('g.scope', AUTH.scope); ls.set('g.files', false); retry = false; }
+  }
+  N.busy = false;
+  if (retry) N.err = '有東西還沒存到雲端硬碟，會自動再試';
+  renderNotes();
+  if (N.again) nSoon(500); else if (retry) nSoon(30000); else if (ls.get('n.del', []).length) nSoon(11000);
+}
+const nKick = () => { if (document.visibilityState === 'visible' && (N.pend.size || nQueue().length || ls.get('n.del', []).length)) nSoon(500); };
+
+// ── 顯示照片：先用這台的小縮圖，沒有才從雲端硬碟抓 ──
+async function fullUrl(id) {
+  if (N.full.has(id)) return N.full.get(id);
+  let b = N.mem.get(id) || toBlob(await idbGet('blob', id));
+  if (!b) {
+    const ph = S.items.get(id);
+    if (!ph?.fileId) throw new Error('這張照片還在另一台裝置上，等那台上傳完就看得到');
+    if (!hasFiles()) throw new Error('要先允許存取雲端硬碟，才看得到照片');
+    if (!authOk()) throw new Error('請先登入 Google');
+    const r = await fetch(`${DRV}/${ph.fileId}?alt=media`, { headers: { Authorization: 'Bearer ' + AUTH.token }, signal: AbortSignal.timeout(120000) });
+    if (!r.ok) throw new Error(r.status === 404 ? '雲端硬碟裡找不到這張照片' : '照片讀不到，稍後再試');
+    b = await r.blob();
+  }
+  if (!N.thumb.has(id)) await keepThumb(id, b).catch(() => {});
+  return keepFull(id, b);
+}
+async function thumbUrl(id) {
+  if (N.thumb.has(id)) return N.thumb.get(id);
+  const t = toBlob(await idbGet('thumb', id));
+  if (t) { N.thumb.set(id, URL.createObjectURL(t)); return N.thumb.get(id); }
+  const u = await fullUrl(id); return N.thumb.get(id) || u;
+}
+function pump() {
+  while (N.loading < 3 && N.load.length) {
+    const im = N.load.shift(); if (!im.isConnected) continue;
+    N.loading++;
+    thumbUrl(im.dataset.pid).then(u => { im.src = u; im.parentElement.classList.remove('wait'); }, e => { im.parentElement.classList.add('fail'); im.parentElement.title = e.message; })
+      .finally(() => { N.loading--; pump(); });
+  }
+}
+const seen = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); N.load.push(e.target); } pump(); }, { rootMargin: '200px' });
+const hydrate = box => box.querySelectorAll('img[data-pid]:not([src])').forEach(im => seen.observe(im));
+const phTile = (ph, more) => `<button type="button" class="ph${N.thumb.has(ph.id) ? '' : ' wait'}${ph.fileId ? '' : ' up'}" data-ph="${esc(ph.id)}" aria-label="看照片"><img data-pid="${esc(ph.id)}" alt=""${N.thumb.has(ph.id) ? ` src="${N.thumb.get(ph.id)}"` : ''}>${more ? `<b class="num">+${more}</b>` : ''}</button>`;
+
+// ── 記事本面板 ──
+const ICO = { cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>', plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' };
+function nStat() {
+  const wait = N.pend.size, el = $('nStat'); if (!el) return;
+  const m = wait || N.err ? (N.err || (N.busy ? `正在上傳照片，還有 ${wait} 張` : `${wait} 張照片等待上傳`)) : '';
+  el.textContent = m; el.hidden = !m;
+  $('nGrant').hidden = hasFiles() || !ls.get('g.everIn', false);
+  $('nDrive').hidden = !N.root; if (N.root) $('nDrive').href = 'https://drive.google.com/drive/folders/' + N.root;
+}
+function renderNotes() {
+  nStat();
+  const q = N.q.trim().toLowerCase(), all = notes();
+  const hit = n => !q || [n.title, n.text, projOf(n.projectId).name].join('\n').toLowerCase().includes(q);
+  const by = new Map();
+  for (const n of all) if (hit(n)) { const k = projOf(n.projectId).id; if (!by.has(k)) by.set(k, []); by.get(k).push(n); }
+  const block = p => {
+    const l = (by.get(p.id) || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (q && !l.length) return '';
+    const shut = !q && N.closed.has(p.id);
+    return `<div class="proj np${shut ? ' closed' : ''}" style="--c:${okColor(p.color)}"><h4 data-ntog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${l.length || ''}</span>
+      <button class="px" data-nshot="${esc(p.id)}" aria-label="${PHONE ? '拍照' : '選照片'}記到「${esc(p.name)}」" title="${PHONE ? '拍照' : '選照片'}">${ICO.cam}</button><button class="px" data-nadd="${esc(p.id)}" aria-label="在「${esc(p.name)}」寫筆記" title="寫筆記">${ICO.plus}</button></h4>
+      ${l.length ? `<div class="zone">${l.map(noteCard).join('')}</div>` : ''}</div>`;
+  };
+  const ps = projects(), hid = ps.filter(p => S.hidden.has(p.id) && by.has(p.id));
+  let h = ps.filter(p => !S.hidden.has(p.id)).map(block).join('');
+  if (hid.length) h += (q ? '' : `<button class="sm" data-nhid>${N.showHidden ? '收起' : '顯示'}已隱藏專案的筆記（${hid.length} 個專案）</button>`) + (q || N.showHidden ? hid.map(block).join('') : '');
+  if (q && !h) h = '<div class="empty">找不到符合的筆記</div>';
+  if (h !== N.html) { N.html = h; $('noteList').innerHTML = h; hydrate($('noteList')); }
+  if (N.ed) { fillNote(); renderNotePhotos(); }
+}
+function noteCard(n) {
+  const phs = photosOf(n.id), d = new Date(n.createdAt || Date.now()), head = noteHead(n);
+  const rest = (n.title || '').trim() ? (n.text || '').trim() : (n.text || '').trim().split('\n').slice(1).join('\n').trim();
+  return `<div class="card nc" data-note="${esc(n.id)}" tabindex="0" role="button"><div class="b"><div class="t">${esc(head) || '照片'}</div>${rest ? `<div class="x">${esc(rest.slice(0, 160))}</div>` : ''}
+    ${phs.length ? `<div class="phs">${phs.slice(0, 3).map((p, i) => phTile(p, i === 2 ? phs.length - 3 : 0)).join('')}</div>` : ''}<div class="m"><span class="num">${d.getFullYear() === new Date().getFullYear() ? '' : d.getFullYear() + '/'}${esc(short(ymd(d)))}</span>${phs.length ? `<span class="num">${phs.length} 張照片</span>` : ''}</div></div></div>`;
+}
+
+// ── 編輯筆記（自動儲存）──
+function openNote(id, projectId) {
+  noteFlush();
+  N.ed = { id: id || 'n-' + uid(), projectId: projectId || S.defProj }; N.dirty = false;
+  $('noteEd').hidden = false;
+  fillNote(true); renderNotePhotos();
+  if (!id && !narrow()) $('nText').focus();
+}
+function fillNote(force) {
+  const n = S.items.get(N.ed.id);
+  if (!force && (N.dirty || /^n(Title|Text|Proj)$/.test(document.activeElement?.id || ''))) return;
+  $('nProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  $('nProj').value = projOf(n?.projectId || N.ed.projectId).id;
+  $('nTitle').value = n?.title || ''; $('nText').value = n?.text || '';
+}
+function renderNotePhotos() {
+  const phs = photosOf(N.ed.id), h = phs.map(p => phTile(p)).join('');
+  if ($('nPhotos').dataset.h !== h) { $('nPhotos').dataset.h = h; $('nPhotos').innerHTML = h; hydrate($('nPhotos')); }
+  const up = phs.filter(p => !p.fileId).length;
+  $('nUp').textContent = up ? (hasFiles() ? `${up} 張照片上傳中` : `${up} 張照片先存在這台，允許存取雲端硬碟後會自動上傳`) : phs.length ? `${phs.length} 張照片都在雲端硬碟了` : '';
+  $('nDel').hidden = !S.items.has(N.ed.id);
+}
+// 真的有內容（或要放照片）才建立這則筆記
+function noteEnsure() {
+  const cur = S.items.get(N.ed.id);
+  const v = { title: $('nTitle').value.trim(), text: $('nText').value, projectId: $('nProj').value || N.ed.projectId };
+  if (cur && !N.dirty) return;
+  put({ ...(cur || { id: N.ed.id, kind: 'note', createdAt: Date.now() }), ...v }, true);
+  N.dirty = false; saveLocal();
+}
+let nfT;
+function noteFlush() {
+  clearTimeout(nfT);
+  if (N.ed && N.dirty && (S.items.has(N.ed.id) || $('nTitle').value.trim() || $('nText').value.trim())) noteEnsure();
+}
+function closeNote() {
+  if (!N.ed) return;
+  noteFlush();
+  const id = N.ed.id, n = S.items.get(id);
+  $('noteEd').hidden = true; N.ed = null; N.dirty = false;
+  if (n && !(n.title || '').trim() && !(n.text || '').trim() && !photosOf(id).length) { driveTrash({ noteId: id }); del(id); }
+  else renderNotes();
+  if (!authOk()) wake();
+}
+for (const id of ['nTitle', 'nText', 'nProj']) $(id).addEventListener('input', () => { N.dirty = true; clearTimeout(nfT); nfT = setTimeout(() => { noteFlush(); renderNotes(); }, 700); });
+addEventListener('pagehide', () => { noteFlush(); saveLocal(); });
+$('nDone').onclick = closeNote;
+$('noteEd').addEventListener('click', e => { if (e.target === $('noteEd')) closeNote(); });
+$('nDel').onclick = () => {
+  noteFlush();
+  const id = N.ed.id, n = S.items.get(id); if (!n) return closeNote();
+  const phs = photosOf(id).map(p => ({ ...p })), was = { ...n };
+  $('noteEd').hidden = true; N.ed = null;
+  phs.forEach(p => del(p.id)); del(id); driveTrash({ noteId: id });
+  toast(phs.length ? `已刪除筆記和 ${phs.length} 張照片` : '已刪除筆記', '復原', () => {
+    ls.set('n.del', ls.get('n.del', []).filter(x => x.noteId !== id));
+    put(was, true); phs.forEach(p => put(p, true)); saveLocal(); render();
+  });
+};
+
+// ── 拍照／選照片 ──
+if (PHONE) { $('nFile').setAttribute('capture', 'environment'); $('nFile').multiple = false; $('nShot').lastChild.textContent = '拍照'; }
+function shoot(noteId) { N.shot = noteId; $('nFile').value = ''; $('nFile').click(); }
+$('nShot').onclick = () => { if (N.ed) shoot(N.ed.id); };
+$('nFile').addEventListener('change', async e => {
+  const files = [...e.target.files], id = N.shot; e.target.value = '';
+  if (!files.length || !id) return;
+  if (N.ed?.id === id) { N.dirty = true; noteEnsure(); }
+  if (!S.items.has(id)) return;
+  $('nUp').textContent = '照片處理中…';
+  await addPhotos(id, files);
+});
+
+// ── 看大圖：點一下放大，再點一下縮回 ──
+async function openPhoto(id) {
+  N.view = id; const ph = S.items.get(id); if (!ph) return closePhoto();
+  const list = photosOf(ph.noteId), i = list.findIndex(p => p.id === id);
+  $('phView').hidden = false; $('phBox').classList.remove('zoom');
+  $('phNum').textContent = `${i + 1} / ${list.length}`;
+  $('phPrev').disabled = i <= 0; $('phNext').disabled = i >= list.length - 1;
+  $('phLink').hidden = !ph.fileId; if (ph.fileId) $('phLink').href = `https://drive.google.com/file/d/${ph.fileId}/view`;
+  const im = $('phImg'); im.src = N.full.get(id) || N.thumb.get(id) || ''; im.hidden = !im.getAttribute('src'); $('phMsg').textContent = N.full.has(id) ? '' : '讀取中…';
+  try { const u = await fullUrl(id); if (N.view === id) { im.src = u; im.hidden = false; $('phMsg').textContent = ''; } }
+  catch (e) { if (N.view === id) $('phMsg').textContent = e.name === 'TypeError' || e.name === 'TimeoutError' ? '網路不通，稍後再試' : e.message; }
+}
+function closePhoto() { N.view = null; $('phView').hidden = true; $('phImg').removeAttribute('src'); }
+function stepPhoto(n) { const ph = S.items.get(N.view); if (!ph) return; const l = photosOf(ph.noteId), t = l[l.findIndex(p => p.id === ph.id) + n]; if (t) openPhoto(t.id); }
+$('phClose').onclick = closePhoto; $('phPrev').onclick = () => stepPhoto(-1); $('phNext').onclick = () => stepPhoto(1);
+$('phImg').onclick = e => {
+  const b = $('phBox'), r = e.target.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  if (b.classList.toggle('zoom')) { b.scrollLeft = e.target.offsetWidth * fx - b.clientWidth / 2; b.scrollTop = e.target.offsetHeight * fy - b.clientHeight / 2; }
+};
+$('phDel').onclick = () => {
+  const ph = S.items.get(N.view); if (!ph) return closePhoto();
+  const was = { ...ph }; closePhoto(); del(ph.id); if (ph.fileId) driveTrash({ fileId: ph.fileId });
+  noteTouch(ph.noteId);
+  toast('已刪除照片', '復原', () => { ls.set('n.del', ls.get('n.del', []).filter(x => x.fileId !== was.fileId || !was.fileId)); put(was); noteTouch(was.noteId); });
+};
+addEventListener('keydown', e => {
+  if ($('phView').hidden && $('noteEd').hidden) return;
+  if (e.key === 'Escape') { $('phView').hidden ? closeNote() : closePhoto(); e.stopImmediatePropagation(); }
+  else if (!$('phView').hidden && /^Arrow(Left|Right)$/.test(e.key)) { stepPhoto(e.key === 'ArrowLeft' ? -1 : 1); e.stopImmediatePropagation(); }
+  else if (/^Arrow/.test(e.key)) e.stopImmediatePropagation(); // 編輯筆記時不要翻月曆
+}, true);
+
+$('notesPane').addEventListener('click', e => {
+  const ph = e.target.closest('[data-ph]'); if (ph) { openPhoto(ph.dataset.ph); return; }
+  const shot = e.target.closest('[data-nshot]'); if (shot) { openNote(null, shot.dataset.nshot); shoot(N.ed.id); return; }
+  const add = e.target.closest('[data-nadd]'); if (add) { openNote(null, add.dataset.nadd); return; }
+  if (e.target.closest('[data-nhid]')) { N.showHidden = !N.showHidden; renderNotes(); return; }
+  const tog = e.target.closest('[data-ntog]');
+  if (tog) { const id = tog.dataset.ntog; N.closed.has(id) ? N.closed.delete(id) : N.closed.add(id); ls.set('n.closed', [...N.closed]); renderNotes(); return; }
+  const c = e.target.closest('[data-note]'); if (c) openNote(c.dataset.note);
+});
+$('noteList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-note]')) openNote(e.target.dataset.note); });
+$('nPhotos').addEventListener('click', e => { const ph = e.target.closest('[data-ph]'); if (ph) openPhoto(ph.dataset.ph); });
+$('nNew').onclick = () => openNote(null, S.defProj);
+$('nSearch').addEventListener('input', e => { N.q = e.target.value; renderNotes(); });
+$('nAllow').onclick = () => { sessionStorage.setItem('n.back', '1'); signIn(false, true); };
+
+// ── 開關：電腦是月曆旁邊的一欄，手機從右邊滑出 ──
+function setNotes(on) {
+  document.body.classList.toggle('notesOn', on); ls.set('n.on', on);
+  $('noteTog').setAttribute('aria-pressed', String(on)); $('noteTog').setAttribute('aria-label', on ? '收起記事本' : '打開記事本');
+}
+const tight = () => innerWidth < 1200; // 螢幕不夠寬時，收件匣和記事本一次只開一個
+$('noteTog').onclick = () => {
+  if (narrow()) { setDrawer(S.drawer === 'notes' ? null : 'notes'); return; }
+  const on = !document.body.classList.contains('notesOn'); setNotes(on);
+  if (on && tight() && !document.body.classList.contains('inbOff')) $('inbTog').click();
+};
+$('nClose').onclick = () => narrow() ? setDrawer(null) : setNotes(false);
+async function initNotes() {
+  setNotes(ls.get('n.on', false));
+  if (sessionStorage.getItem('n.back')) { sessionStorage.removeItem('n.back'); if (narrow()) setDrawer('notes'); else setNotes(true); if (authOk() && !hasFiles()) toast('還沒有允許存取雲端硬碟，請勾選那個項目'); }
+  for (const id of await idbDo('blob', 'readonly', o => o.getAllKeys()).catch(() => [])) N.pend.add(id);
+  renderNotes(); nKick();
+  addEventListener('online', nKick); document.addEventListener('visibilitychange', nKick); setInterval(nKick, 60000);
+}
+
 // ───────── 有新版就自動換上（手機的 App 常常只是從背景叫回來，不會自己重新載入）─────────
 let verAt = Date.now();
 async function checkVersion() {
@@ -1560,7 +1961,7 @@ function start(data) {
   migrate(); render(); preview(); setSync();
   if (data.edit?.id) openEdit(data.edit.id, data.edit.v);
   if (!data.view) requestAnimationFrame(scrollToToday);
-  initCloud().then(initGoogle); initDesktop(); initDictation();
+  initCloud().then(initGoogle).finally(nKick); initNotes(); initDesktop(); initDictation();
   if ('serviceWorker' in navigator && location.protocol === 'https:') { const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {}); navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) location.reload(); }); }
 }
 hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
@@ -1571,7 +1972,7 @@ hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
 // collapse / expand inbox column on desktop
 { const b = $('inbTog'); const set = off => { document.body.classList.toggle('inbOff', off); b.setAttribute('aria-pressed', String(!off)); b.setAttribute('aria-label', off ? '展開收件匣' : '收合收件匣'); localStorage.setItem('cal.inbOff', off ? '1' : ''); };
   set(localStorage.getItem('cal.inbOff') === '1');
-  b.addEventListener('click', () => { if (narrow()) { setDrawer(S.drawer === 'inbox' ? null : 'inbox'); return; } set(!document.body.classList.contains('inbOff')); if (S.mode === 'month' || !S.mode) render(); }); }
+  b.addEventListener('click', () => { if (narrow()) { setDrawer(S.drawer === 'inbox' ? null : 'inbox'); return; } const off = !document.body.classList.contains('inbOff'); set(off); if (!off && tight()) setNotes(false); if (S.mode === 'month' || !S.mode) render(); }); }
 
 
 
