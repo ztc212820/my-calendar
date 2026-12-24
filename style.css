@@ -450,7 +450,11 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 #nGrant .btn{margin-top:8px;width:100%}
 #nDrive{display:inline-flex;align-items:center;text-decoration:none}
 #noteTog[aria-pressed=true]{background:var(--sunk);color:var(--pri)}
+#nQuota{background:var(--hot-soft);color:var(--ink)}
 .np{margin-bottom:6px}
+.np>h4{gap:6px}
+.np>h4 .pn{white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+.np>h4 .px+.px{margin-left:-6px}
 .np>h4 .px{opacity:1;color:var(--muted);width:32px;height:32px}
 .np>h4 .px svg{width:17px;height:17px;stroke-width:1.8;stroke-linejoin:round}
 .np>h4 .px:hover{background:var(--pri-soft);color:var(--pri)}

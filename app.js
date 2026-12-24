@@ -86,7 +86,7 @@ function signIn(silent, files) {
 // 正在輸入或開著編輯視窗：這時不要自動換頁，免得打到一半的字不見
 function isTyping() {
   const a = document.activeElement;
-  return !$('edit').hidden || !$('settings').hidden || !$('noteEd').hidden || !$('phView').hidden || !!$('qa') || !!$('cap').value.trim() || (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && !!a.value);
+  return !$('edit').hidden || !$('settings').hidden || !$('noteEd').hidden || !$('phView').hidden || !!N.zip || !!$('qa') || !!$('cap').value.trim() || (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && !!a.value);
 }
 function needSignIn() {
   if (!navigator.onLine) { setSync('offline'); return; } // 沒網路時不要跳去登入頁
@@ -1580,7 +1580,7 @@ function migrate() {
 // 照片不進手機相簿。還沒上傳完的先暫存在這台（IndexedDB），上傳成功就刪掉。
 const NOTE_ROOT = '我的行事曆記事本', PH_MAX = 2048;
 const N = { ed: null, dirty: false, q: '', html: '', full: new Map(), thumb: new Map(), mem: new Map(), pend: new Set(), dirs: new Map(), root: ls.get('n.root', null),
-  busy: false, again: false, err: '', closed: new Set(ls.get('n.closed', [])), showHidden: false, view: null, shot: null, load: [], loading: 0 };
+  busy: false, again: false, err: '', closed: new Set(ls.get('n.closed', [])), showHidden: false, view: null, shot: null, load: [], loading: 0, zip: null, quota: ls.get('n.quota', null) };
 const hasFiles = () => AUTH.scope.includes(FILES_SCOPE);
 const notes = () => [...S.items.values()].filter(x => x.kind === 'note');
 const photosOf = id => [...S.items.values()].filter(x => x.kind === 'photo' && x.noteId === id).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -1685,6 +1685,10 @@ async function projFolder(pid) {
 }
 const noteBase = n => ymd(new Date(n.createdAt || Date.now())) + ' ' + (clean(noteHead(n)) || '筆記');
 const photoName = (n, ph) => { const d = new Date(ph.createdAt); return `${noteBase(n)} ${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.jpg`; };
+function noteText(n, photos) {
+  const at = new Date(n.createdAt || Date.now());
+  return '\uFEFF' + [(n.title || '').trim(), `專案：${projOf(n.projectId).name}`, `日期：${ymd(at)} ${pad(at.getHours())}:${pad(at.getMinutes())}`, photos ? `照片：${photos} 張` : '', '', n.text || ''].filter((x, i) => x || i > 3).join('\r\n').replace(/\r?\n/g, '\r\n');
+}
 async function uploadPhoto(id) {
   const ph = S.items.get(id), n = ph && S.items.get(ph.noteId);
   if (!ph || !n || ph.fileId) { if (ph?.fileId || Date.now() - (S.tomb.get(id) || Date.now()) > 20000) { await idbDel('blob', id); N.mem.delete(id); N.pend.delete(id); } return; }
@@ -1715,8 +1719,7 @@ async function mirrorNote(id) {
     if (f.name !== name || mv) await dPatch(f.id, { name }, mv);
   }
   if (txt || (n.title || '').trim() || (n.text || '').trim()) {
-    const at = new Date(n.createdAt || Date.now());
-    const body = '\uFEFF' + [(n.title || '').trim(), `專案：${projOf(n.projectId).name}`, `日期：${ymd(at)} ${pad(at.getHours())}:${pad(at.getMinutes())}`, phs.length ? `照片：${phs.length} 張` : '', '', n.text || ''].filter((x, i) => x || i > 3).join('\r\n').replace(/\r?\n/g, '\r\n');
+    const body = noteText(n, phs.length);
     const meta = { name: noteBase(n) + '.txt', mimeType: 'text/plain' };
     if (txt) { await dUpload(txt.id, meta, body, 'text/plain; charset=UTF-8'); const mv = move(txt); if (mv) await dPatch(txt.id, {}, mv); }
     else await dUpload(null, { ...meta, parents: [dir], appProperties: { noteId: id, t: 'txt' } }, body, 'text/plain; charset=UTF-8');
@@ -1726,7 +1729,7 @@ const tryTrash = async id => { try { await dPatch(id, { trashed: true }); } catc
 async function nWork() {
   if (N.busy) { N.again = true; return; }
   if (!authOk() || !hasFiles() || !navigator.onLine) { nStat(); return; }
-  N.busy = true; N.again = false; N.err = ''; nStat();
+  N.busy = true; N.again = false; N.err = ''; N.full100 = false; nStat();
   const stop = e => e.status === 401 || e.status === 403 || !e.status; // 登入、權限、網路的問題：全部先停，不用一筆一筆試
   let retry = false;
   try {
@@ -1745,19 +1748,94 @@ async function nWork() {
       try { await mirrorNote(id); } catch (e) { ls.set('n.q', [...new Set([...nQueue(), id])]); if (stop(e)) throw e; console.warn('筆記存到雲端硬碟失敗', e); N.dirs.clear(); retry = true; }
     }
   } catch (e) {
-    console.warn('記事本同步失敗', e); retry = true;
+    console.warn('記事本同步失敗', e); retry = true; N.full100 = /storage quota/i.test(e.message);
     if (e.status === 403 && /insufficient (authentication scope|permission)/i.test(e.message)) { AUTH.scope = AUTH.scope.replace(FILES_SCOPE, ''); ls.set('g.scope', AUTH.scope); ls.set('g.files', false); retry = false; }
   }
   N.busy = false;
-  if (retry) N.err = '有東西還沒存到雲端硬碟，會自動再試';
+  if (retry) N.err = N.full100 ? '雲端硬碟滿了，照片先留在這台，清出空間後會自動上傳' : '有東西還沒存到雲端硬碟，會自動再試';
+  checkQuota();
   renderNotes();
   if (N.again) nSoon(500); else if (retry) nSoon(30000); else if (ls.get('n.del', []).length) nSoon(11000);
+}
+// 雲端硬碟（含 Gmail、Google 相簿）用掉 85% 就在記事本裡提醒；滿 90% 時，打開 App 每天再跳一次通知
+async function checkQuota() {
+  if (!authOk() || (N.quota && Date.now() - N.quota.at < 6 * 36e5 && !N.full100)) return;
+  try {
+    const q = (await gapi('https://www.googleapis.com/drive/v3/about?fields=storageQuota'))?.storageQuota; if (!q) return;
+    N.quota = { used: +q.usage || 0, limit: +q.limit || 0, at: Date.now() }; ls.set('n.quota', N.quota); nStat();
+    const f = N.quota.limit ? N.quota.used / N.quota.limit : 0;
+    if (f >= .9 && ls.get('n.quotaDay', '') !== todayStr()) {
+      ls.set('n.quotaDay', todayStr());
+      toast(`Google 雲端硬碟用掉 ${Math.floor(f * 100)}% 了，剩 ${gb(N.quota.limit - N.quota.used)}`, '看一下', () => narrow() ? setDrawer('notes') : setNotes(true));
+    }
+  } catch (e) { console.warn('查不到雲端硬碟空間', e); }
+}
+const gb = b => b <= 0 ? '0 GB' : b < 1e9 ? Math.round(b / 2 ** 20) + ' MB' : (b / 2 ** 30).toFixed(1) + ' GB';
+
+// ── 備份下載：一個專案的筆記文字和照片打包成一個 zip ──
+const CRC = Uint32Array.from({ length: 256 }, (_, i) => { for (let k = 0; k < 8; k++) i = i & 1 ? 0xEDB88320 ^ (i >>> 1) : i >>> 1; return i >>> 0; });
+const crc32 = u => { let c = ~0; for (let i = 0; i < u.length; i++) c = CRC[(c ^ u[i]) & 255] ^ (c >>> 8); return ~c >>> 0; };
+// 照片已經是壓縮過的 JPEG，直接放進去、不再壓一次
+function zipper() {
+  const parts = [], dir = [], names = new Set(); let pos = 0;
+  return {
+    add(path, u8, when) {
+      const [, base, ext] = path.match(/^(.*?)(\.[^./]*)?$/); let name = path;
+      for (let i = 2; names.has(name.toLowerCase()); i++) name = `${base} (${i})${ext || ''}`; // 同名的加編號，不會互相蓋掉
+      names.add(name.toLowerCase());
+      if (pos + u8.length > 0xF0000000 || dir.length > 65000) throw new Error('資料超過 4 GB，沒辦法打包成一個檔');
+      const nm = new TextEncoder().encode(name), d = new Date(when || Date.now()), h = new DataView(new ArrayBuffer(26));
+      h.setUint16(0, 20, true); h.setUint16(2, 0x800, true); h.setUint16(4, 0, true);
+      h.setUint16(6, d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1, true); h.setUint16(8, (d.getFullYear() - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate(), true);
+      h.setUint32(10, crc32(u8), true); h.setUint32(14, u8.length, true); h.setUint32(18, u8.length, true); h.setUint16(22, nm.length, true); h.setUint16(24, 0, true);
+      const c = new DataView(new ArrayBuffer(14)); c.setUint32(10, pos, true); // 註解長度、磁碟編號、屬性都是 0
+      parts.push(new Blob(['PK\x03\x04', h, nm, u8]));
+      dir.push(new Blob(['PK\x01\x02', Uint8Array.of(20, 0), h, c, nm]));
+      pos += 30 + nm.length + u8.length;
+    },
+    end() {
+      const cd = new Blob(dir), e = new DataView(new ArrayBuffer(18));
+      e.setUint16(4, dir.length, true); e.setUint16(6, dir.length, true); e.setUint32(8, cd.size, true); e.setUint32(12, pos, true);
+      return new Blob([...parts, cd, 'PK\x05\x06', e], { type: 'application/zip' });
+    }
+  };
+}
+async function backupProject(pid) {
+  if (N.zip) { toast('上一個備份還在打包，請等一下'); return; }
+  noteFlush();
+  const p = projOf(pid), ns = notes().filter(n => projOf(n.projectId).id === p.id).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const jobs = ns.flatMap(n => photosOf(n.id).map(ph => ({ n, ph }))), root = clean(p.name) || '專案', miss = [];
+  if (!ns.length) return;
+  N.zip = { name: p.name, done: 0, all: jobs.length }; nStat();
+  try {
+    const z = zipper(), enc = new TextEncoder();
+    for (const n of ns) z.add(`${root}/${noteBase(n)}.txt`, enc.encode(noteText(n, photosOf(n.id).length)), n.createdAt);
+    let i = 0;
+    const worker = async () => {
+      while (i < jobs.length) {
+        const { n, ph } = jobs[i++]; let b = null, why = '';
+        for (let t = 0; t < 3 && !b; t++) {
+          if (t) await new Promise(r => setTimeout(r, 1500 * t));
+          try { b = new Uint8Array(await (await fullBlob(ph.id)).arrayBuffer()); } catch (e) { why = e.name === 'TypeError' || e.name === 'TimeoutError' ? '網路不通' : e.message; }
+        }
+        if (b) z.add(`${root}/${photoName(n, ph)}`, b, ph.createdAt); else miss.push(`${photoName(n, ph)}：${why}`);
+        N.zip.done++; nStat();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    if (miss.length) z.add(`${root}/沒下載到的照片.txt`, enc.encode('\uFEFF' + miss.join('\r\n')));
+    const a = document.createElement('a'), url = URL.createObjectURL(z.end());
+    a.href = url; a.download = `${root} 備份 ${todayStr()}.zip`; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10 * 60000);
+    N.bakMsg = miss.length ? `「${p.name}」的備份少了 ${miss.length} 張照片，先不要刪雲端的資料，稍後再下載一次` : '';
+    toast(miss.length ? `備份不完整，少了 ${miss.length} 張照片` : `已下載「${p.name}」：${ns.length} 則筆記、${jobs.length} 張照片`);
+  } catch (e) { console.warn('備份失敗', e); toast('備份失敗：' + e.message); }
+  N.zip = null; nStat();
 }
 const nKick = () => { if (document.visibilityState === 'visible' && (N.pend.size || nQueue().length || ls.get('n.del', []).length)) nSoon(500); };
 
 // ── 顯示照片：先用這台的小縮圖，沒有才從雲端硬碟抓 ──
-async function fullUrl(id) {
-  if (N.full.has(id)) return N.full.get(id);
+async function fullBlob(id) {
   let b = N.mem.get(id) || toBlob(await idbGet('blob', id));
   if (!b) {
     const ph = S.items.get(id);
@@ -1768,6 +1846,11 @@ async function fullUrl(id) {
     if (!r.ok) throw new Error(r.status === 404 ? '雲端硬碟裡找不到這張照片' : '照片讀不到，稍後再試');
     b = await r.blob();
   }
+  return b;
+}
+async function fullUrl(id) {
+  if (N.full.has(id)) return N.full.get(id);
+  const b = await fullBlob(id);
   if (!N.thumb.has(id)) await keepThumb(id, b).catch(() => {});
   return keepFull(id, b);
 }
@@ -1790,11 +1873,14 @@ const hydrate = box => box.querySelectorAll('img[data-pid]:not([src])').forEach(
 const phTile = (ph, more) => `<button type="button" class="ph${N.thumb.has(ph.id) ? '' : ' wait'}${ph.fileId ? '' : ' up'}" data-ph="${esc(ph.id)}" aria-label="看照片"><img data-pid="${esc(ph.id)}" alt=""${N.thumb.has(ph.id) ? ` src="${N.thumb.get(ph.id)}"` : ''}>${more ? `<b class="num">+${more}</b>` : ''}</button>`;
 
 // ── 記事本面板 ──
-const ICO = { cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>', plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' };
+const ICO = { dl: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>', cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>', plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>' };
 function nStat() {
   const wait = N.pend.size, el = $('nStat'); if (!el) return;
-  const m = wait || N.err ? (N.err || (N.busy ? `正在上傳照片，還有 ${wait} 張` : `${wait} 張照片等待上傳`)) : '';
+  const m = N.zip ? `正在打包「${N.zip.name}」，照片 ${N.zip.done}／${N.zip.all}，先不要關掉` : N.bakMsg ? N.bakMsg : wait || N.err ? (N.err || (N.busy ? `正在上傳照片，還有 ${wait} 張` : `${wait} 張照片等待上傳`)) : '';
   el.textContent = m; el.hidden = !m;
+  const qf = N.quota?.limit ? N.quota.used / N.quota.limit : 0;
+  $('nQuota').hidden = qf < .85;
+  if (qf >= .85) $('nQuota').textContent = `Google 雲端硬碟用掉 ${Math.floor(qf * 100)}%，剩 ${gb(N.quota.limit - N.quota.used)}（Gmail 和 Google 相簿也算在內）。${PHONE ? '可以在電腦上' : '可以'}把完工的專案按「備份下載」，確認打得開後，再從雲端硬碟刪掉並清空垃圾桶。`;
   $('nGrant').hidden = hasFiles() || !ls.get('g.everIn', false);
   $('nDrive').hidden = !N.root; if (N.root) $('nDrive').href = 'https://drive.google.com/drive/folders/' + N.root;
 }
@@ -1809,7 +1895,7 @@ function renderNotes() {
     if (q && !l.length) return '';
     const shut = !q && N.closed.has(p.id);
     return `<div class="proj np${shut ? ' closed' : ''}" style="--c:${okColor(p.color)}"><h4 data-ntog="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${l.length || ''}</span>
-      <button class="px" data-nshot="${esc(p.id)}" aria-label="${PHONE ? '拍照' : '選照片'}記到「${esc(p.name)}」" title="${PHONE ? '拍照' : '選照片'}">${ICO.cam}</button><button class="px" data-nadd="${esc(p.id)}" aria-label="在「${esc(p.name)}」寫筆記" title="寫筆記">${ICO.plus}</button></h4>
+      ${l.length && !PHONE ? `<button class="px" data-nzip="${esc(p.id)}" aria-label="備份下載「${esc(p.name)}」" title="備份下載：這個專案的筆記和照片，存成一個壓縮檔">${ICO.dl}</button>` : ''}<button class="px" data-nshot="${esc(p.id)}" aria-label="${PHONE ? '拍照' : '選照片'}記到「${esc(p.name)}」" title="${PHONE ? '拍照' : '選照片'}">${ICO.cam}</button><button class="px" data-nadd="${esc(p.id)}" aria-label="在「${esc(p.name)}」寫筆記" title="寫筆記">${ICO.plus}</button></h4>
       ${l.length ? `<div class="zone">${l.map(noteCard).join('')}</div>` : ''}</div>`;
   };
   const ps = projects(), hid = ps.filter(p => S.hidden.has(p.id) && by.has(p.id));
@@ -1934,6 +2020,7 @@ addEventListener('keydown', e => {
 $('notesPane').addEventListener('click', e => {
   const ph = e.target.closest('[data-ph]'); if (ph) { openPhoto(ph.dataset.ph); return; }
   const shot = e.target.closest('[data-nshot]'); if (shot) { openNote(null, shot.dataset.nshot); shoot(N.ed.id); return; }
+  const zp = e.target.closest('[data-nzip]'); if (zp) { backupProject(zp.dataset.nzip); return; }
   const add = e.target.closest('[data-nadd]'); if (add) { openNote(null, add.dataset.nadd); return; }
   if (e.target.closest('[data-nhid]')) { N.showHidden = !N.showHidden; renderNotes(); return; }
   const tog = e.target.closest('[data-ntog]');
@@ -1962,7 +2049,7 @@ async function initNotes() {
   setNotes(ls.get('n.on', false));
   if (sessionStorage.getItem('n.back')) { sessionStorage.removeItem('n.back'); if (narrow()) setDrawer('notes'); else setNotes(true); if (authOk() && !hasFiles()) toast('還沒有允許存取雲端硬碟，請勾選那個項目'); }
   for (const id of await idbDo('blob', 'readonly', o => o.getAllKeys()).catch(() => [])) N.pend.add(id);
-  renderNotes(); nKick();
+  renderNotes(); nKick(); setTimeout(checkQuota, 5000);
   addEventListener('online', nKick); document.addEventListener('visibilitychange', nKick); setInterval(nKick, 60000);
 }
 
