@@ -442,3 +442,18 @@ body.dragging .proj .padd{border-color:var(--rule2)}
   body.rLeft #inbTog::after{display:none}
   body.rLeft #inboxCount{background:var(--hot)}
 }
+
+/* 大項底下的分隔條：可以先做／後做 */
+.kids.split{gap:6px}
+.sec{display:grid;gap:4px;border-radius:8px;padding-bottom:2px}
+.dvd{display:flex;align-items:center;gap:8px;min-height:24px;font-size:12px;font-weight:700;color:var(--pri)}
+.dvd::after{content:"";flex:1;border-top:1.5px solid currentColor;opacity:.45}
+.dvd .num{font-weight:500}
+.sec.later .dvd{color:var(--muted)}
+.sec .empty{margin:0;padding:4px 8px;font-size:12px}
+.card .spl{flex:none;width:28px;height:28px;margin:-3px -5px -3px 0;border-radius:7px;display:grid;place-items:center;color:var(--muted)}
+.card .spl svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.card .spl:hover,.card .spl[aria-pressed=true]{background:var(--pri-soft);color:var(--pri)}
+.splck{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:14px;cursor:pointer}
+.splck[hidden]{display:none}
+@media(max-width:899px){.card .spl{width:36px;height:36px;margin:-6px -6px -6px 0}}
