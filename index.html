@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&family=Inter:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=30">
+<link rel="stylesheet" href="style.css?v=31">
 </head>
 <body data-mode="month">
 <header>
@@ -129,10 +129,11 @@
     <input id="nTitle" placeholder="標題" aria-label="標題" autocomplete="off">
     <textarea id="nText" placeholder="寫點什麼…" aria-label="內容"></textarea>
     <div id="nPhotos"></div>
-    <div class="acts"><button class="btn" id="nShot"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>選照片</span></button><span class="gmsg" id="nUp" role="status"></span><span class="sp"></span><button class="btn warn" id="nDel">刪除筆記</button></div>
+    <div class="acts"><button class="btn" id="nShot"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>選照片</span></button><button class="btn" id="nPick" hidden>從相簿選</button><span class="gmsg" id="nUp" role="status"></span><span class="sp"></span><button class="btn warn" id="nDel">刪除筆記</button></div>
   </div>
 </div>
 <input type="file" id="nFile" accept="image/*" multiple hidden>
+<input type="file" id="nAlbum" accept="image/*" multiple hidden>
 <div id="phView" role="dialog" aria-modal="true" aria-label="照片" hidden>
   <div class="phbar"><button class="ib" id="phClose" aria-label="關閉"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span id="phNum" class="num"></span><span class="sp"></span><a id="phLink" target="_blank" rel="noopener">雲端硬碟</a><button id="phDel">刪除</button></div>
   <div id="phBox"><img id="phImg" alt="照片"></div>
@@ -177,7 +178,7 @@
 <div id="toast" hidden role="status"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
 
 <script src="config.js"></script>
-<script src="parser.js?v=30"></script>
-<script src="app.js?v=30"></script>
+<script src="parser.js?v=31"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>

@@ -519,3 +519,4 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .splck{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:14px;cursor:pointer}
 .splck[hidden]{display:none}
 @media(max-width:899px){.card .spl{width:36px;height:36px;margin:-6px -6px -6px 0}}
+@media (max-width:899px){#noteEd .acts #nUp{order:-1;flex-basis:100%}#noteEd .acts #nUp:empty{display:none}}

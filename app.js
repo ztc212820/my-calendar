@@ -1973,10 +1973,12 @@ $('nDel').onclick = () => {
 };
 
 // ── 拍照／選照片 ──
-if (PHONE) { $('nFile').setAttribute('capture', 'environment'); $('nFile').multiple = false; $('nShot').lastChild.textContent = '拍照'; }
-function shoot(noteId) { N.shot = noteId; $('nFile').value = ''; $('nFile').click(); }
+if (PHONE) { $('nFile').setAttribute('capture', 'environment'); $('nFile').multiple = false; $('nShot').lastChild.textContent = '拍照'; $('nPick').hidden = false; }
+// 手機有兩個入口：nFile 直接開相機（不進相簿），nAlbum 從相簿挑、可一次多張
+function shoot(noteId, album) { const f = $(album ? 'nAlbum' : 'nFile'); N.shot = noteId; f.value = ''; f.click(); }
+$('nPick').onclick = () => { if (N.ed) shoot(N.ed.id, true); };
 $('nShot').onclick = () => { if (N.ed) shoot(N.ed.id); };
-$('nFile').addEventListener('change', async e => {
+for (const el of ['nFile', 'nAlbum']) $(el).addEventListener('change', async e => {
   const files = [...e.target.files], id = N.shot; e.target.value = '';
   if (!files.length || !id) return;
   if (N.ed?.id === id) { N.dirty = true; noteEnsure(); }
