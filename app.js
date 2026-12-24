@@ -24,6 +24,7 @@ const ls = {
 // 每筆一個文件。kind：task（待辦）、event（行程）、project（專案／清單）。
 // task/event：{title, notes, projectId, date:'YYYY-MM-DD'|null, start:'HH:MM'|null, end, done, doneAt,
 //   source:'quick'|'manual'|'google'|'project', ext:{googleId,…}, createdAt, updatedAt}
+// 大項（沒有 parentId 的 task）split:true＝底下分成「可以先做／後做」；子工作 later:true＝放在「後做」。只在 App 裡用，不寫進 Google。
 // project：{name, color, order, source:'local'|'google', ext:{googleListId}}
 // 之後接專案管理系統或其他行事曆，就是多幾個 source 不同的專案。
 const PALETTE = ['#1f7a78', '#d9776a', '#3d8b5a', '#4a8fcf', '#a35bc2', '#e07b39', '#5a6fd6', '#c2557a'];
@@ -46,6 +47,7 @@ const projects = () => {
 const projOf = id => projects().find(p => p.id === id) || projects()[0];
 const tasks = () => [...S.items.values()].filter(x => (x.kind === 'task' || x.kind === 'event') && !S.hidden.has(projOf(x.projectId).id));
 const kidsOf = id => [...S.items.values()].filter(x => x.parentId === id && (x.kind === 'task' || x.kind === 'event'));
+const canSplit = it => it.kind === 'task' && !it.parentId;
 const parentOf = it => it.parentId ? S.items.get(it.parentId) : null;
 
 // ───────── 登入 Google（不經過 Claude）─────────
@@ -272,7 +274,7 @@ function card(it, opts = {}) {
   const nest = opts.nest && it.kind !== 'event' ? ` data-drop="k" data-k="${esc(it.id)}"` : '';
   return `<div class="card drag${it.done ? ' done' : ''}"${nest} data-id="${esc(it.id)}" style="--c:${okColor(p.color)}">
     ${it.kind === 'event' ? '<span class="ev"></span>' : `<button class="chk" data-act="toggle" aria-label="${it.done ? '標成未完成' : '完成'}"></button>`}
-    <div class="b"><div class="t">${esc(it.title)}</div>${meta.length ? `<div class="m">${meta.join('')}</div>` : ''}</div></div>`;
+    <div class="b"><div class="t">${esc(it.title)}</div>${meta.length ? `<div class="m">${meta.join('')}</div>` : ''}</div>${opts.split && canSplit(it) && (ks.length || it.split) ? `<button class="spl" data-split aria-pressed="${!!it.split}" aria-label="${it.split ? '拿掉分隔條' : '加分隔條'}：${esc(it.title)}" title="${it.split ? '拿掉分隔條' : '加分隔條，分成「可以先做」和「後做」'}"><svg viewBox="0 0 24 24"><path d="M3 12h18M7 6h10M7 18h10"/></svg></button>` : ''}</div>`;
 }
 const TASK_COLOR = '#ffe17a';  // 月曆上的待辦不分專案一個顏色；行程用專案顏色
 function line(it, o = {}) {
@@ -327,7 +329,13 @@ function renderInbox(all) {
     const n = inP.filter(x => !x.date && !x.done).length;
     const body = tops.map(x => {
       const ks = kidsU(x.id);
-      return card(x, { showProj: false, showDate: true, nest: true }) + (ks.length ? `<div class="kids">${ks.map(k => card(k, { showProj: false, inKids: true, showDate: true })).join('')}</div>` : '');
+      const kc = k => card(k, { showProj: false, inKids: true, showDate: true });
+      const head = card(x, { showProj: false, showDate: true, nest: true, split: true });
+      if (x.split && canSplit(x)) return head + `<div class="kids split">${[false, true].map(l => {
+        const g = ks.filter(k => !!k.later === l), left = g.filter(k => !k.done).length;
+        return `<div class="sec${l ? ' later' : ''}" data-drop="s" data-k="${esc(x.id)}" data-later="${l ? 1 : ''}"><div class="dvd"><span>${l ? '後做' : '可以先做'}</span>${left ? `<span class="num">${left}</span>` : ''}</div>${g.map(kc).join('') || '<div class="empty">把子工作拖到這裡</div>'}</div>`;
+      }).join('')}</div>`;
+      return head + (ks.length ? `<div class="kids">${ks.map(kc).join('')}</div>` : '');
     }).join('');
     return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
       <h4 data-tog="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
@@ -702,6 +710,12 @@ document.addEventListener('pointerdown', e => { if (qa && !e.target.closest('#qa
 
 // ───────── 點擊：完成、編輯、切換 ─────────
 let justDragged = false, clickT = 0;
+// 大項底下的分隔條。拿掉時子工作的先做／後做記號留著，再加回來還是原本的分法
+function setSplit(id, on) {
+  const it = S.items.get(id); if (!it) return;
+  put({ ...it, split: on });
+  toast(on ? `「${it.title}」分成「可以先做」和「後做」` : `「${it.title}」的分隔條拿掉了`, '復原', () => { const c = S.items.get(id); if (c) put({ ...c, split: !on }); });
+}
 function toggleDone(id) {
   const it = S.items.get(id); if (!it) return;
   const was = { ...it };
@@ -760,6 +774,7 @@ document.addEventListener('click', e => {
     clickT = setTimeout(() => toggleDone(it.id), 260);
     return;
   }
+  if (e.target.closest('[data-split]')) { setSplit(it.id, !it.split); return; }
   if (e.target.closest('[data-act=toggle]')) {
     toggleDone(it.id);
     return;
@@ -782,6 +797,8 @@ function openEdit(id, restore) {
   $('eProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   $('eProj').value = projOf(f.projectId).id;
   $('eNotes').value = f.notes || '';
+  $('eLater').value = f.later ? '1' : '';
+  $('eSplit').checked = !!f.split;
   fillParent(f.projectId, f.parentId);
   renderKids();
   $('edit').hidden = false;
@@ -795,14 +812,23 @@ function fillParent(projectId, parentId) {
   $('eParent').innerHTML = '<option value="">（沒有，這是大項）</option>' + opts.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('');
   $('eParent').value = opts.some(x => x.id === parentId) ? parentId : '';
   $('eParentWrap').hidden = !opts.length && !parentId;
+  fillLater();
+}
+// 有上層工作：選先做／後做（上層有分隔條才出現）；自己是大項：勾選要不要分隔條
+function fillLater() {
+  const par = S.items.get($('eParent').value);
+  $('eLaterWrap').hidden = !par?.split;
+  $('eSplitWrap').hidden = !!par || !$('eKindTask').checked;
 }
 function renderKids() {
   const it = S.items.get(editing);
-  const ks = it ? kidsOf(it.id).sort(byTime) : [];
+  const ks = it ? kidsOf(it.id).sort((a, b) => (it.split ? !!a.later - !!b.later : 0) || byTime(a, b)) : [];
   $('eKidsWrap').hidden = !!it?.parentId;
-  $('eKids').innerHTML = ks.map(k => `<div class="kid${k.done ? ' done' : ''}" data-kid="${esc(k.id)}" style="--c:${okColor(projOf(k.projectId).color)}"><button class="chk" data-kidtog aria-label="完成"></button><span>${esc(k.title)}</span>${k.date ? `<small class="num">${esc(short(k.date))}</small>` : ''}</div>`).join('');
+  $('eKids').innerHTML = ks.map(k => `<div class="kid${k.done ? ' done' : ''}" data-kid="${esc(k.id)}" style="--c:${okColor(projOf(k.projectId).color)}"><button class="chk" data-kidtog aria-label="完成"></button><span>${esc(k.title)}</span>${it.split && k.later ? '<small>後做</small>' : ''}${k.date ? `<small class="num">${esc(short(k.date))}</small>` : ''}</div>`).join('');
 }
 $('eProj').addEventListener('change', e => fillParent(e.target.value, $('eParent').value));
+$('eParent').addEventListener('change', () => { $('eLater').value = ''; fillLater(); });
+for (const id of ['eKindTask', 'eKindEvent']) $(id).addEventListener('change', fillLater);
 $('eKids').addEventListener('click', e => {
   const row = e.target.closest('[data-kid]'); if (!row) return;
   const k = S.items.get(row.dataset.kid); if (!k) return;
@@ -820,7 +846,7 @@ $('eKidAdd').onclick = addKid;
 $('eKidNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addKid(); } });
 function editValues() {
   return {
-    parentId: $('eParent').value || null,
+    parentId: $('eParent').value || null, later: $('eLater').value === '1', split: $('eSplit').checked,
     title: $('eTitle').value.trim(), kind: $('eKindEvent').checked ? 'event' : 'task',
     date: $('eDate').value || null, endDate: $('eEndDate').value || null, start: $('eStart').value || null, end: $('eEnd').value || null,
     projectId: $('eProj').value, notes: $('eNotes').value
@@ -969,6 +995,7 @@ function moveDrag(x, y) {
     drag.target = { type: 'd', d: shift(el.dataset.ws, col) };
   }
   else if (k === 'p') drag.target = { type: 'p', p: el.dataset.p };
+  else if (k === 's') drag.target = { type: 's', k: el.dataset.k, later: !!el.dataset.later };
   else if (k === 'k') { if (el.dataset.k === drag.id) { el.classList.remove('over'); drag.target = null; const z = el.parentElement.closest('[data-drop]'); if (z) { z.classList.add('over'); drag.target = { type: 'p', p: z.dataset.p }; } } else drag.target = { type: 'k', k: el.dataset.k }; }
   else drag.target = { type: k };
 }
@@ -1021,11 +1048,16 @@ function applyDrop(id, t) {
       }
     }
   }
-  else if (t.type === 'k') {
+  else if (t.type === 's' && it.parentId === t.k) {
+    // 同一個大項裡換邊：日期不動
+    if (!!it.later === t.later) return render();
+    put({ ...it, later: t.later }); toast(`移到「${t.later ? '後做' : '可以先做'}」`, '復原', () => put(was)); return;
+  }
+  else if (t.type === 'k' || t.type === 's') {
     const par = S.items.get(t.k);
     if (!par || par.id === id || kidsOf(id).length || par.parentId) return render();
-    n.parentId = par.id; n.projectId = par.projectId; n.date = n.start = n.end = null;
-    put(n); toast(`放到「${par.title}」底下`, '復原', () => put(was)); return;
+    n.parentId = par.id; n.projectId = par.projectId; n.later = t.type === 's' ? t.later : it.parentId === par.id && !!it.later; n.date = n.start = n.end = null;
+    put(n); toast(`放到「${par.title}」底下${t.type === 's' ? `的「${t.later ? '後做' : '可以先做'}」` : ''}`, '復原', () => put(was)); return;
   }
   else return render();
   if (n.date === was.date && n.start === was.start && n.projectId === was.projectId && n.parentId === was.parentId && n.endDate === was.endDate) return render();

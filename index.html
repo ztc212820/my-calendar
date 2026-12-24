@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&family=Inter:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 </head>
 <body data-mode="month">
 <header>
@@ -105,7 +105,9 @@
     </div>
     <div class="fld"><span>專案</span><select id="eProj"></select></div>
     <div class="fld" id="eParentWrap"><span>上層工作（大項）</span><select id="eParent"></select></div>
+    <div class="fld" id="eLaterWrap" hidden><span>先後</span><select id="eLater"><option value="">可以先做</option><option value="1">後做</option></select></div>
     <div class="fld"><span>備註</span><textarea id="eNotes" rows="3"></textarea></div>
+    <label class="splck" id="eSplitWrap"><input type="checkbox" id="eSplit"> 加分隔條，把子工作分成「可以先做」和「後做」</label>
     <div class="fld" id="eKidsWrap"><span>子工作</span><div id="eKids" class="kidl"></div>
       <div class="kidadd"><input id="eKidNew" placeholder="新增子工作，例如：週五 量尺寸"><button class="btn" id="eKidAdd" type="button">新增</button></div></div>
     <div class="acts">
@@ -174,7 +176,7 @@
 <div id="toast" hidden role="status"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
 
 <script src="config.js"></script>
-<script src="parser.js?v=28"></script>
-<script src="app.js?v=28"></script>
+<script src="parser.js?v=29"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>
