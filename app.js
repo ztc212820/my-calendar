@@ -451,17 +451,24 @@ function parseInput(v, now, force) {
   const m = v.match(/[#＃](\S+)/);
   if (m) {
     const q = m[1].toLowerCase();
-    proj = projects().find(p => p.name.toLowerCase() === q) || projects().find(p => p.name.toLowerCase().startsWith(q)) || null;
+    proj = projects().find(p => p.name.toLowerCase() === q) || projects().find(p => p.name.toLowerCase().startsWith(q)) || (q.length > 1 && projMatch(q)[0]) || null;
     if (proj) v = v.replace(m[0], ' ');
   }
   const p = parseQuick(v, now);
   return { ...p, proj: proj || (force && projects().find(x => x.id === force)) || projOf(capProj()) };
 }
 const capProj = () => $('capProj')?.value || S.defProj;
+// 沒隱藏的專案裡，名稱含有這幾個字的；開頭就符合的排前面
+function projMatch(q) {
+  q = q.toLowerCase();
+  const at = p => p.name.toLowerCase().indexOf(q);
+  return projects().filter(p => !S.hidden.has(p.id) && at(p) >= 0).sort((a, b) => (at(a) > 0) - (at(b) > 0));
+}
+const projOptions = () => projMatch('').map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
 function fillCapProj() {
   const sel = $('capProj'); if (!sel) return;
   const cur = sel.value || S.defProj;
-  sel.innerHTML = projects().filter(p => !S.hidden.has(p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  sel.innerHTML = projOptions();
   sel.value = projects().some(p => p.id === cur && !S.hidden.has(p.id)) ? cur : projOf(S.defProj).id;
 }
 function preview() {
@@ -495,7 +502,9 @@ function addQuick(inp = cap, force) {
     done: false, doneAt: null, source: 'quick', ext: null, createdAt: Date.now()
   };
   put(it);
-  inp.value = ''; preview();
+  inp.value = '';
+  if (inp === cap && capBack) { $('capProj').value = capBack; capBack = null; }
+  preview();
   if (force) { const f = document.querySelector(`[data-padd="${CSS.escape(force)}"] input`); f?.focus(); } else cap.focus();
   toast(p.date ? `已排到 ${short(p.date)}${p.start ? ' ' + p.start : ''}` : `已放進「${p.proj.name}」`, '復原', () => del(it.id));
 }
@@ -548,7 +557,58 @@ if (!ls.get('cal.rSeed', false)) {
 }
 // 過了午夜自動換新的一天
 { let day = todayStr(); setInterval(() => { if (todayStr() !== day) { day = todayStr(); render(); } }, 60000); }
-$('capProj').addEventListener('change', () => { preview(); cap.focus(); });
+$('capProj').addEventListener('change', () => { capBack = null; preview(); cap.focus(); });
+
+// ───────── 打 # 跳出專案清單（上方快速新增、點日期的新增視窗） ─────────
+let capBack = null; // 上方用 # 選的專案只管這一筆，加入後換回原本的
+let tag = null;     // { inp, from, to, list, i }
+function tagUpdate(inp) {
+  const to = inp.selectionStart ?? inp.value.length;
+  const m = inp.value.slice(0, to).match(/[#＃]([^\s#＃]*)$/);
+  const list = m ? projMatch(m[1]) : [];
+  if (!list.length) return tagClose();
+  tag = { inp, from: to - m[0].length, to, list, i: 0 };
+  let box = $('tagBox');
+  if (!box) { box = document.createElement('div'); box.id = 'tagBox'; box.setAttribute('role', 'listbox'); box.setAttribute('aria-label', '選專案'); }
+  if (inp === cap) $('capForm').append(box); else inp.after(box);
+  box.innerHTML = list.map((p, i) => `<div role="option" id="tag${i}" data-i="${i}" style="--c:${okColor(p.color)}">${esc(p.name)}</div>`).join('');
+  box.scrollTop = 0;
+  tagMark(); placeQA();
+}
+function tagMark() {
+  $('tagBox').querySelectorAll('[data-i]').forEach(o => o.setAttribute('aria-selected', String(+o.dataset.i === tag.i)));
+  $('tag' + tag.i).scrollIntoView({ block: 'nearest' });
+}
+function tagClose() { tag = null; $('tagBox')?.remove(); }
+function tagPick(i) {
+  const { inp, from, to, list } = tag, sel = $(inp === cap ? 'capProj' : 'qaProj');
+  tagClose();
+  if (inp === cap) capBack ??= sel.value;
+  sel.value = list[i].id;
+  inp.value = inp.value.slice(0, from) + inp.value.slice(to);
+  inp.focus(); inp.setSelectionRange(from, from);
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const tagInput = t => t === cap || t.id === 'qaIn';
+document.addEventListener('input', e => { if (tagInput(e.target)) tagUpdate(e.target); });
+document.addEventListener('keydown', e => {
+  if (!tag || e.target !== tag.inp || e.isComposing) return;
+  const n = tag.list.length;
+  if (e.key === 'ArrowDown') { tag.i = (tag.i + 1) % n; tagMark(); }
+  else if (e.key === 'ArrowUp') { tag.i = (tag.i + n - 1) % n; tagMark(); }
+  else if (e.key === 'Enter' || e.key === 'Tab') tagPick(tag.i);
+  else if (e.key === 'Escape') tagClose();
+  else return;
+  e.preventDefault(); e.stopPropagation();
+}, true);
+// 按清單時不讓輸入框失去焦點，手機鍵盤才不會收起來
+document.addEventListener('mousedown', e => { if (e.target.closest('#tagBox')) e.preventDefault(); });
+document.addEventListener('click', e => {
+  const o = e.target.closest('#tagBox [data-i]');
+  if (o && tag) { e.stopPropagation(); tagPick(+o.dataset.i); }
+}, true);
+// 新增視窗裡的清單不在失焦時收：一收版面會跳，正要按的「加入」就按不到
+document.addEventListener('focusout', e => { if (tag && e.target === cap) tagClose(); });
 $('projList').addEventListener('submit', e => {
   const f = e.target.closest('[data-padd]'); if (!f) return;
   e.preventDefault(); addQuick(f.querySelector('input'), f.dataset.padd);
@@ -633,23 +693,28 @@ function openQA(date, start, x, y, endDate) {
   const box = document.createElement('div');
   box.id = 'qa';
   box.innerHTML = `<div class="qh">${start ? esc(short(date)) + ' ' + esc(start) + ' ' : ''}新增</div>
+    <label class="qj"><span>專案</span><select id="qaProj">${projOptions()}</select></label>
     ${start ? '' : `<div class="qd"><input type="date" id="qaD1" value="${esc(date)}"><span>到</span><input type="date" id="qaD2" value="${esc(endDate || date)}"></div>`}
-    <input id="qaIn" placeholder="${start ? '例如：跟廠商開會' : '例如：下午三點 量尺寸 #ks'}" autocomplete="off">
+    <input id="qaIn" placeholder="${start ? '例如：跟廠商開會' : '例如：下午三點 量尺寸，打 # 選專案'}" autocomplete="off">
     <div class="qp" id="qaPv"></div>
     <div class="acts"><button class="btn pri" id="qaGo">加入</button><button class="btn" id="qaX">取消</button></div>`;
   document.body.append(box);
   const w = Math.min(320, innerWidth - 24);
   box.style.width = w + 'px';
   box.style.left = Math.max(12, Math.min(x - 20, innerWidth - w - 12)) + 'px';
-  box.style.top = Math.max(12, Math.min(y + 8, innerHeight - 240)) + 'px';
+  qa.y = y + 8; placeQA();
+  $('qaProj').value = projMatch('').some(p => p.id === capProj()) ? capProj() : projMatch('')[0]?.id;
   const inp = $('qaIn');
   const pv = () => {
     const v = inp.value.trim(); if (!v) { $('qaPv').textContent = ''; return; }
-    const p = parseInput(v);
+    const p = parseInput(v, undefined, $('qaProj').value);
     const [d1, d2] = qaRange();
     $('qaPv').textContent = `${p.proj.name}・${short(d1)}${d2 > d1 ? '–' + short(d2) : ''}${(p.start || start) ? ' ' + (p.start || start) + (p.end ? '–' + p.end : '') : ''}・${p.title}`;
   };
   inp.addEventListener('input', pv);
+  $('qaProj').addEventListener('change', () => {
+    if (tag) { inp.value = inp.value.slice(0, tag.from) + inp.value.slice(tag.to); tagClose(); } // 改用上方選，打到一半的 # 就拿掉
+    pv(); inp.focus(); });
   for (const id of ['qaD1', 'qaD2']) $(id)?.addEventListener('change', () => {
     const a = $('qaD1'), b = $('qaD2');
     if (id === 'qaD1' && b.value < a.value) b.value = a.value;
@@ -660,13 +725,20 @@ function openQA(date, start, x, y, endDate) {
   $('qaGo').onclick = qaSave; $('qaX').onclick = closeQA;
   inp.focus();
 }
+// 視窗整個留在看得到的範圍內（手機鍵盤打開時也是）
+function placeQA() {
+  const box = $('qa'); if (!box || !qa) return;
+  const vv = window.visualViewport, top = vv?.offsetTop || 0, h = vv?.height || innerHeight;
+  box.style.top = Math.max(top + 12, Math.min(qa.y, top + h - box.offsetHeight - 12)) + 'px';
+}
+window.visualViewport?.addEventListener('resize', placeQA);
 function qaRange() {
   const a = $('qaD1')?.value || qa?.date, b = $('qaD2')?.value || a;
   return b > a ? [a, b] : [a, a];
 }
 function qaSave() {
   const v = $('qaIn')?.value.trim(); if (!v || !qa) return closeQA();
-  const p = parseInput(v);
+  const p = parseInput(v, undefined, $('qaProj').value);
   const st = p.start || qa.start;
   const [d1, d2] = qaRange(), multi = d2 > d1;
   const k = kindOf(p);
@@ -675,7 +747,7 @@ function qaSave() {
   put(it); closeQA();
   toast(`已加到 ${short(it.date)}${multi ? '–' + short(d2) : ''}${st && !multi ? ' ' + st : ''}`, '復原', () => del(it.id));
 }
-function closeQA() { $('qa')?.remove(); qa = null; selMark(); }
+function closeQA() { if (tag && tag.inp !== cap) tagClose(); $('qa')?.remove(); qa = null; selMark(); }
 // 月曆格子標示選取範圍
 function selMark(a, b) {
   document.querySelectorAll('.week .cell.sel').forEach(c => c.classList.remove('sel'));
