@@ -1224,6 +1224,7 @@ function renderSettings() {
   $('defProj').innerHTML = projects().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   $('defProj').value = projOf(S.defProj).id;
   renderDesk(); renderG();
+  $('mailMsg').textContent = mailMsg || (mailUrl() ? '已設定' : '還沒設定'); $('mailIn').placeholder = mailUrl() ? '已設定，要更換再貼新的' : '貼上收件網址';
 }
 const saveProj = (id, patch) => { const p = projects().find(x => x.id === id); if (p) put({ ...p, ...patch }); };
 $('projEdit').addEventListener('click', e => {
@@ -1501,6 +1502,51 @@ async function gInbox() {
   } catch (e) { console.warn('讀取收件匣失敗', e); }
   finally { inboxBusy = false; }
 }
+// 「記一下」和 LINE 的收件箱：Eden 自己的記事程式先保管訊息，App 直接去收，不經過 Google 日曆。
+// 網址裡有密碼，只存在同步資料裡，不寫在程式裡
+const MAIL = 'cfg-mail';
+const mailUrl = () => S.items.get(MAIL)?.url || '';
+const mailOk = u => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec\?key=[\w-]{16,}$/.test(u);
+let mailBusy = false, mailMsg = '';
+async function mailCall(a, extra = '') {
+  const r = await fetch(mailUrl() + '&a=' + a + extra, { signal: AbortSignal.timeout(30000), cache: 'no-store' });
+  const j = await r.json(); if (!j?.ok) throw new Error(j?.error || '收件箱沒有回應'); return j;
+}
+async function mailCheck() {
+  if (mailBusy || !mailUrl() || !authOk() || !navigator.onLine) return;
+  mailBusy = true;
+  try {
+    const got = (await mailCall('list')).items || [], ids = []; let n = 0, last = null;
+    for (const m of got) {
+      if (!m?.id) continue;
+      // 編號固定：兩台同時收到也只會變成同一筆
+      const id = 'cap-' + String(m.id).replace(/[^\w-]/g, ''); ids.push(m.id);
+      const text = String(m.text || '').trim();
+      if (!text || S.items.has(id) || S.tomb.has(id)) continue;
+      const [first, ...rest] = text.split('\n'), p = parseInput(first.trim(), new Date(+m.at || Date.now()));
+      last = { id, kind: kindOf(p), title: p.title || first.trim(), notes: rest.join('\n').trim().slice(0, 3000), projectId: p.proj.id, date: p.date, start: p.start, end: p.end,
+        done: false, doneAt: null, source: 'quick', ext: null, createdAt: +m.at || Date.now() };
+      put(last); n++;
+    }
+    if (n) toast(n === 1 ? `從手機記下：${last.title}（${last.date ? '排到 ' + short(last.date) + (last.start ? ' ' + last.start : '') : '放進「' + projOf(last.projectId).name + '」'}）` : `從手機收進 ${n} 件事`, '看一下', () => { if (last.date) { S.view = last.date; S.mode = 'month'; S.base = last.date.slice(0, 8) + '01'; render(); } });
+    // 存到雲端之後才請收件箱刪掉；還沒存好就留著，下次再說
+    if (ids.length) {
+      if (S.dirty) await driveSync();
+      if (!S.dirty && !D.busy && S.sync === 'cloud') await mailCall('ack', '&ids=' + encodeURIComponent(ids.join(',')));
+    }
+    mailMsg = '已連上，' + new Date().toTimeString().slice(0, 5) + ' 收過';
+  } catch (e) { console.warn('收件箱讀取失敗', e.message); mailMsg = '連不上收件箱，稍後再試'; }
+  finally { mailBusy = false; if (!$('settings').hidden) $('mailMsg').textContent = mailMsg; }
+}
+$('mailSave').addEventListener('click', () => {
+  const u = $('mailIn').value.trim();
+  if (u && !mailOk(u)) { $('mailMsg').textContent = '這個網址不對，請整串複製（開頭是 https://script.google.com，裡面有 key=）'; return; }
+  const was = S.items.get(MAIL);
+  put({ id: MAIL, kind: 'settings', url: u }, true, true); saveLocal(); $('mailIn').value = '';
+  mailMsg = u ? '已儲存，正在試收…' : '已停用'; $('mailMsg').textContent = mailMsg;
+  toast(u ? '收件網址已儲存' : '收件箱已停用', '復原', () => { put({ id: MAIL, kind: 'settings', url: was?.url || '' }, true, true); saveLocal(); });
+  mailCheck();
+});
 async function gPull(force) {
   if (!G.mcp || G.busy) return;
   const [a, b] = monthRange();
@@ -1746,6 +1792,8 @@ async function initGoogle() {
     for (const x of [...S.items.values()]) if (gPushable(x) && x.source !== 'gcal' && x.date && x.date >= from && !x.ext?.gcalId) put({ ...x, gNeed: true }, true, true);
     ls.set('cal.gBackfill', true); saveLocal();
   }
+  mailCheck(); setInterval(() => { if (document.visibilityState === 'visible') mailCheck(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') mailCheck(); });
   await gPull(true); await gPush(); await gImport();
   setInterval(() => { if (document.visibilityState === 'visible') { gPull(false).then(gPush).then(gImport); } }, 2 * 60000);
   setInterval(() => { if (document.visibilityState === 'visible' && G.cals.length) gInbox(); }, 60000);
