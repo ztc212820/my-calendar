@@ -159,6 +159,15 @@ function applyPrefs() {
     G.pulled.clear(); gPullSoon();
   }
 }
+// 行程以 App 為主：Google 原有的行程搬進來一次，之後只抄一份過去，不再讀回來。搬過哪些日曆記在這筆，跟著同步
+const OWN = 'cfg-own';
+const ownCals = () => S.items.get(OWN)?.cals || null;
+// 已經搬進來的日曆：這台以前從 Google 讀來的暫存就不要了，以同步的為準
+function dropPulled() {
+  const cs = new Set(ownCals() || []); let n = 0;
+  if (cs.size) for (const [id, x] of S.items) if (x.source === 'gcal' && x.kind !== 'project' && cs.has(x.ext?.gcalCal)) { S.items.delete(id); n++; }
+  return n;
+}
 // App 自己的事項備份到 Google 後，另一台可能先從 Google 讀到備份、才收到本尊：把重複的那筆拿掉
 function dropCopies() {
   const own = new Set([...S.items.values()].filter(x => x.source !== 'gcal' && x.ext?.gcalId).map(x => x.ext.gcalId));
@@ -198,7 +207,7 @@ async function driveSync() {
       if (!b || (b.updatedAt || 0) !== (pick.updatedAt || 0)) changedThere = true;
     }
     if (tomb.size !== Object.keys(rt).length) changedThere = true;
-    if (changedHere) { S.items = merged; applyPrefs(); dropCopies(); }
+    if (changedHere) { S.items = merged; applyPrefs(); dropCopies(); dropPulled(); }
     S.tomb = tomb;
     if (!S.items.has(PREF) && !PHONE) { savePrefs(); changedThere = true; }
     saveLocal();
@@ -243,9 +252,9 @@ function wake() {
 async function initCloud() {
   authFromHash();
   addEventListener('online', wake); document.addEventListener('visibilitychange', wake);
+  setInterval(() => { if (document.visibilityState === 'visible') driveSync(); }, 60000);
   if (!authOk()) { if (ls.get('g.everIn', false)) needSignIn(); else { setSync('login'); showWelcome(); } return; }
   await driveSync();
-  setInterval(() => { if (document.visibilityState === 'visible') driveSync(); }, 60000);
 }
 function showWelcome() {
   if ($('welcome')) return;
@@ -631,7 +640,7 @@ function deleteProject(id, mode) {
   const pc = { ...p };
   const own = [...S.items.values()].filter(x => x.kind !== 'project' && x.projectId === id && x.source !== 'gcal').map(x => ({ ...x }));
   // 筆記和照片是紀錄，不跟著待辦刪掉，一律移到「要做的事情」
-  own.forEach(x => { if (mode === 'move' || x.kind === 'note') put({ ...x, projectId: 'p-todo' }, true); else del(x.id); });
+  own.forEach(x => { if (mode === 'move' || x.kind === 'note') put({ ...x, projectId: 'p-todo' }, true); else del(x.id, p.source === 'gcal'); });
   const nt = own.filter(x => x.kind === 'note').length, td = own.length - nt;
   if (p.source === 'gcal') {
     put({ ...p, removed: true }, true);
@@ -1222,7 +1231,7 @@ $('projEdit').addEventListener('click', e => {
     const n = [...S.items.values()].filter(x => x.kind !== 'project' && x.kind !== 'note' && x.projectId === id && x.source !== 'gcal').length;
     const nn = notes().filter(x => x.projectId === id).length;
     const ask = row.querySelector('.pask'); ask.hidden = false;
-    ask.innerHTML = `<span>刪除「${esc(p.name)}」？${p.source === 'gcal' ? '（只從 App 移除、停止同步，Google 上的日曆和行程不會動）' : ''}${nn ? `（${nn} 則筆記會移到「要做的事情」）` : ''}</span>` +
+    ask.innerHTML = `<span>刪除「${esc(p.name)}」？${p.source === 'gcal' ? '（只從 App 移除，Google 上的日曆和行程不會動）' : ''}${nn ? `（${nn} 則筆記會移到「要做的事情」）` : ''}</span>` +
       (n ? `<button class="btn" data-pdo="move">${n} 項待辦移到「要做的事情」</button><button class="btn danger" data-pdo="all">連 ${n} 項待辦一起刪</button>` : `<button class="btn danger" data-pdo="all">刪除</button>`) +
       `<button class="btn" data-pdo="no">取消</button>`;
     return;
@@ -1400,7 +1409,7 @@ async function gcall(tool, i = {}) {
   if (tool === 'list_calendars') {
     const r = await gapi(`${CAL}/users/me/calendarList?maxResults=250`);
     const pr = (r?.items || []).find(c => c.primary && /@/.test(c.id)); if (pr) ls.set('g.hint', pr.id);
-    return { calendars: (r?.items || []).map(c => ({ id: c.primary ? c.id : c.id, summary: c.summaryOverride || c.summary || c.id, primary: !!c.primary })) };
+    return { calendars: (r?.items || []).map(c => ({ id: c.primary ? c.id : c.id, summary: c.summaryOverride || c.summary || c.id, primary: !!c.primary, ro: !/^(owner|writer)$/.test(c.accessRole || 'owner') })) };
   }
   if (tool === 'list_events') {
     const q = new URLSearchParams({ singleEvents: 'true', maxResults: String(Math.min(i.pageSize || 250, 2500)) });
@@ -1447,6 +1456,7 @@ function evDate(x) {
   const s = ymd(sd), e = ymd(new Date(Math.max(sd.getTime(), ed.getTime() - 1)));
   return { date: s, endDate: e > s ? e : null, start: pad(sd.getHours()) + ':' + pad(sd.getMinutes()), end: e === s && !isNaN(ed) ? pad(ed.getHours()) + ':' + pad(ed.getMinutes()) : null };
 }
+const gceId = id => 'gce-' + String(id).replace(/[^A-Za-z0-9_\-.~:@+]/g, '').slice(0, 150);
 const hashId = t => { let h = 5381; for (const ch of String(t)) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0; return h.toString(36); };
 const calRemoved = cid => [...S.items.values()].some(x => x.kind === 'project' && x.removed && x.ext?.gcalCalId === cid);
 function calProject(c, i) {
@@ -1499,7 +1509,7 @@ async function gPull(force) {
   try {
     if (!G.cals.length || force) {
       const r = await gcall('list_calendars', { pageSize: 250 });
-      G.cals = (r?.calendars || []).map(c => ({ id: c.id, summary: c.summary || c.id, primary: /@gmail\.com$|^primary$/.test(c.id) }));
+      G.cals = (r?.calendars || []).map(c => ({ id: c.id, summary: c.summary || c.id, primary: /@gmail\.com$|^primary$/.test(c.id), ro: !!c.ro }));
       if (!ls.get('cal.gOffSet', false)) { G.cals.filter(c => /辦公日曆/.test(c.summary)).forEach(c => G.off.add(c.id)); ls.set('cal.gOff', [...G.off]); ls.set('cal.gOffSet', true); }
       ls.set('cal.gCals', G.cals);
     }
@@ -1509,7 +1519,7 @@ async function gPull(force) {
     const bad = [];
     for (const [i, c] of G.cals.entries()) {
      try {
-      if (G.off.has(c.id) || isInboxCal(c) || calRemoved(c.id)) continue;
+      if (G.off.has(c.id) || isInboxCal(c) || calRemoved(c.id) || (ownCals() && !c.ro)) continue;
       const proj = calProject(c, i);
       const seen = new Set();
       let token = null, pages = 0;
@@ -1522,7 +1532,7 @@ async function gPull(force) {
           const was = byG.get(ev.id), old = was && (S.items.get(was.id) || was);
           if (old && old.source !== 'gcal') continue; // 這是 App 自己備份上去的，不重複
           if (old?.gNeed) continue; // 本機還有沒推上去的修改
-          const nx = { ...(old || { id: 'gce-' + String(ev.id).replace(/[^A-Za-z0-9_\-.~:@+]/g, '').slice(0, 150), createdAt: Date.now() }),
+          const nx = { ...(old || { id: gceId(ev.id), createdAt: Date.now() }),
             kind: 'event', title: String(ev.summary || '（無標題）').slice(0, 300), notes: String(ev.description || '').replace(/<[^>]+>/g, ' ').slice(0, 3000),
             projectId: proj.id, ...d, done: false, source: 'gcal', ext: { gcalId: ev.id, gcalCal: c.id } };
           if (!old || G_FIELDS.some(f => (old[f] ?? null) !== (nx[f] ?? null))) { put(nx, true, true); n++; }
@@ -1543,6 +1553,49 @@ async function gPull(force) {
     console.warn('讀取 Google 行事曆失敗', e);
     setG(e.status === 401 ? '需要重新登入 Google。' : '讀取 Google 行事曆失敗：' + errText(e));
   } finally { G.busy = false; }
+}
+// 把 Google 日曆原有的行程全部搬進 App（每個日曆只搬一次）。第一次由電腦做：電腦上有修改的以電腦為準
+let importing = false;
+async function gImport() {
+  if (!G.mcp || importing || (PHONE && !ownCals())) return;
+  const had = ownCals(), todo = G.cals.filter(c => !c.ro && !isInboxCal(c) && !G.off.has(c.id) && !calRemoved(c.id) && !(had || []).includes(c.id));
+  if (!todo.length) return;
+  importing = true; setG('正在把 Google 的行程搬進 App…');
+  try {
+    const got = [];
+    // 先全部讀完才動手，讀到一半失敗就整個下次再來
+    for (const c of todo) {
+      let token = null;
+      do {
+        const r = await gcall('list_events', { calendarId: c.id, startTime: '2000-01-01T00:00:00', endTime: shift(todayStr(), 730) + 'T00:00:00', pageSize: 2500, orderBy: 'startTime', ...(token ? { pageToken: token } : {}) });
+        for (const ev of r?.events || []) got.push([c, ev]);
+        token = r?.nextPageToken || null;
+      } while (token);
+    }
+    const byG = new Map();
+    for (const x of S.items.values()) if (x.ext?.gcalId) byG.set(x.ext.gcalId, x);
+    const dead = new Set(ls.get('cal.gDel', []).map(q => q.id)), add = [];
+    for (const [c, ev] of got) {
+      if (!ev?.id || ev.status === 'cancelled' || dead.has(ev.id)) continue;
+      const old = byG.get(ev.id);
+      if (old && old.source !== 'gcal') continue; // 本來就是 App 的
+      const d = evDate(ev); if (!d) continue;
+      const base = { id: old?.id || gceId(ev.id), kind: 'event', done: false, createdAt: old?.createdAt || Date.now() };
+      add.push(old?.gNeed ? { ...old, source: 'manual' } : { ...base, title: String(ev.summary || '（無標題）').slice(0, 300), notes: String(ev.description || '').replace(/<[^>]+>/g, ' ').slice(0, 3000),
+        projectId: calProject(c, G.cals.indexOf(c)).id, ...d, source: 'manual', ext: { gcalId: ev.id, gcalCal: c.id } });
+    }
+    const now = Date.now(), keep = new Set(add.map(x => x.id));
+    for (const x of S.items.values()) if (x.source === 'gcal' && x.kind !== 'project' && x.gNeed && !keep.has(x.id) && todo.some(c => c.id === x.ext?.gcalCal)) add.push({ ...x, source: 'manual' });
+    // 存不下就不要搬，免得只存到一半
+    const next = new Map(S.items); for (const x of add) next.set(x.id, { ...x, updatedAt: now });
+    next.set(OWN, { id: OWN, kind: 'settings', cals: [...(had || []), ...todo.map(c => c.id)], updatedAt: now });
+    try { localStorage.setItem('cal.items', JSON.stringify([...next.values()])); }
+    catch { saveLocal(); setG('行程太多，這台存不下，沒有搬。原本的都還在。'); return; }
+    S.items = next; dropPulled(); S.dirty = true; saveLocal(); render(); driveSoon();
+    setG(`已把 ${add.length} 項 Google 行程搬進 App`);
+    toast(`已把 Google 的 ${add.length} 項行程搬進 App，之後手機和電腦直接同步`);
+  } catch (e) { console.warn('搬 Google 行程失敗', e); setG('搬 Google 行程沒有完成，稍後會再試：' + errText(e)); }
+  finally { importing = false; }
 }
 function gTimes(x) {
   if (!x.start) return { allDay: true, startTime: x.date + 'T00:00:00', endTime: shift(x.endDate || x.date, 1) + 'T00:00:00' };
@@ -1594,7 +1647,11 @@ async function gPush() {
         }
       }
       const after = S.items.get(x.id);
-      if (after) put({ ...after, gNeed: after.updatedAt > cur.updatedAt ? after.gNeed : false, ext: { ...(after.ext || {}), gcalId: id, gcalCal: cal } }, true, true);
+      if (after) {
+        // 抄寫完只多記 Google 的編號，時間只加一點點：不能蓋過另一台剛剛的修改
+        put({ ...after, gNeed: after.updatedAt > cur.updatedAt ? after.gNeed : false, ext: { ...(after.ext || {}), gcalId: id, gcalCal: cal } }, true, true);
+        S.items.get(x.id).updatedAt = (after.updatedAt || 0) + 1;
+      }
     } catch (e) { skip(e, x.title); }
     S.gBad = bad.length;
     if (bad.length) setG(`有 ${bad.length} 項寫不進 Google 行事曆，稍後再試：${bad[0]}`);
@@ -1608,7 +1665,7 @@ function renderG() {
   const box = $('gBox'); if (!box) return;
   if (!G.mcp) { box.innerHTML = '<div class="note">還沒登入 Google。<button class="sm" id="gLogin">用 Google 登入</button></div>'; $('gLogin').onclick = () => signIn(false); return; }
   box.innerHTML = `<div class="gstat">${esc(G.msg || '尚未同步')}</div>
-    <div class="glist">${G.cals.filter(c => !isInboxCal(c)).map(c => `<label><input type="checkbox" data-gcal="${esc(c.id)}" ${G.off.has(c.id) ? '' : 'checked'}> ${esc(c.summary)}</label>`).join('')}</div>
+    <div class="glist">${G.cals.filter(c => !isInboxCal(c) && !(ownCals() || []).includes(c.id)).map(c => `<label><input type="checkbox" data-gcal="${esc(c.id)}" ${G.off.has(c.id) ? '' : 'checked'}> ${esc(c.summary)}</label>`).join('')}</div>
     <div class="fld" style="margin-top:10px"><span>在這裡新增的事項，備份到哪個 Google 日曆</span><select id="gTarget"><option value="primary">主要日曆</option>${G.cals.filter(c => !/holiday|辦公日曆/.test(c.id + c.summary) && !isInboxCal(c)).map(c => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('')}</select></div>
     <div class="acts"><button class="btn pri" id="gNow">立即同步</button></div>`;
   $('gTarget').value = G.target;
@@ -1619,11 +1676,11 @@ document.addEventListener('change', e => {
     const id = c.dataset.gcal;
     if (c.checked) G.off.delete(id);
     else { G.off.add(id); for (const x of [...S.items.values()]) if (x.source === 'gcal' && x.ext?.gcalCal === id) del(x.id, true); }
-    savePrefs(); G.pulled.clear(); gPullSoon();
+    savePrefs(); G.pulled.clear(); gPullSoon(); if (c.checked && ownCals()) gImport();
   }
   if (e.target.id === 'gTarget') { G.target = e.target.value; savePrefs(); }
 });
-document.addEventListener('click', e => { if (e.target.id === 'gNow') { G.pulled.clear(); gPull(true).then(gPush); } });
+document.addEventListener('click', e => { if (e.target.id === 'gNow') { G.pulled.clear(); gPull(true).then(gPush).then(gImport); } });
 async function initGoogle() {
   if (!authOk()) { renderG(); return; }
   G.mcp = true;
@@ -1632,8 +1689,8 @@ async function initGoogle() {
     for (const x of [...S.items.values()]) if (gPushable(x) && x.source !== 'gcal' && x.date && x.date >= from && !x.ext?.gcalId) put({ ...x, gNeed: true }, true, true);
     ls.set('cal.gBackfill', true); saveLocal();
   }
-  await gPull(true); await gPush();
-  setInterval(() => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } }, 2 * 60000);
+  await gPull(true); await gPush(); await gImport();
+  setInterval(() => { if (document.visibilityState === 'visible') { gPull(false).then(gPush).then(gImport); } }, 2 * 60000);
   setInterval(() => { if (document.visibilityState === 'visible' && G.cals.length) gInbox(); }, 60000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { gPull(false); gPush(); } });
 }
