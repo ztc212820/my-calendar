@@ -226,10 +226,10 @@ async function driveSync() {
 }
 function setSync(m) {
   if (m) S.sync = m;
-  const t = { starting: '準備中', connecting: '同步中', local: '只存在這台裝置', login: '按這裡登入 Google', err: '同步出問題，稍後重試', offline: '沒有網路，連上後會同步', cloud: S.dirty ? '同步中' : '已同步' + (D.last ? ' ' + new Date(D.last).toTimeString().slice(0, 5) : '') }[S.sync] || '';
+  const t = { starting: '準備中', connecting: '同步中', local: '只存在這台裝置', login: '按這裡登入 Google', err: '同步出問題，稍後重試', offline: '沒有網路，連上後會同步', cloud: S.dirty ? '同步中' : '已同步' + (D.last ? ' ' + new Date(D.last).toTimeString().slice(0, 5) : '') + (S.gBad ? `・${S.gBad} 項沒寫進 Google` : '') }[S.sync] || '';
   const el = $('sync');
   el.textContent = t;
-  el.className = 'st ' + (S.sync === 'cloud' && !S.dirty ? 'ok' : /err|local|login|offline/.test(S.sync) ? 'warn' : '');
+  el.className = 'st ' + (S.sync === 'cloud' && S.gBad ? 'warn' : S.sync === 'cloud' && !S.dirty ? 'ok' : /err|local|login|offline/.test(S.sync) ? 'warn' : '');
   el.style.cursor = S.sync === 'login' ? 'pointer' : '';
   $('syncBar').hidden = !(S.sync === 'login' && ls.get('g.everIn', false));
 }
@@ -1413,7 +1413,12 @@ async function gcall(tool, i = {}) {
     return { events: r?.items || [], nextPageToken: r?.nextPageToken || null };
   }
   if (tool === 'create_event') return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events?sendUpdates=none`, { method: 'POST', body: JSON.stringify(evBody(i)) });
-  if (tool === 'update_event') return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events/${encodeURIComponent(i.eventId)}?sendUpdates=none`, { method: 'PATCH', body: JSON.stringify(evBody(i)) });
+  if (tool === 'update_event') {
+    // PATCH 只會蓋掉有給的欄位：整天改成有時間（或反過來）時要把舊的那種清掉，不然 Google 會說時間不對
+    const b = evBody(i);
+    for (const t of [b.start, b.end]) if (t) { if (t.date) t.dateTime = null; else t.date = null; }
+    return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events/${encodeURIComponent(i.eventId)}?sendUpdates=none`, { method: 'PATCH', body: JSON.stringify(b) });
+  }
   if (tool === 'delete_event') {
     try { return await gapi(`${CAL}/calendars/${cid(i.calendarId)}/events/${encodeURIComponent(i.eventId)}?sendUpdates=none`, { method: 'DELETE' }); }
     catch (e) { if (e.status === 404 || e.status === 410) return null; throw e; }
@@ -1549,15 +1554,16 @@ let pushing = false;
 async function gPush() {
   if (!G.mcp || pushing) return;
   pushing = true;
+  // 一筆寫不進去，只跳過那一筆、下次再試，不要擋住後面的；登入過期或沒網路才整個停下來
+  const bad = [];
+  const skip = (e, what) => { if (e.status === 401 || !e.status) throw e; console.warn('這筆寫不進 Google', what, e); bad.push(errText(e) + ' ' + (e.message || '')); };
   try {
-    const dq = ls.get('cal.gDel', []);
-    while (dq.length) {
-      const d = dq[0];
+    for (const d of ls.get('cal.gDel', [])) {
       try { await gcall('delete_event', { eventId: d.id, ...(d.cal ? { calendarId: d.cal } : {}), notificationLevel: 'NONE' }); }
-      catch (e) { if (!/tool_error/.test(errText(e))) throw e; }
-      dq.shift(); ls.set('cal.gDel', dq);
+      catch (e) { if (!/tool_error/.test(errText(e))) { skip(e, d.id); continue; } }
+      ls.set('cal.gDel', ls.get('cal.gDel', []).filter(q => q.id !== d.id));
     }
-    for (const x of [...S.items.values()].filter(y => y.gNeed)) {
+    for (const x of [...S.items.values()].filter(y => y.gNeed)) try {
       const cur = S.items.get(x.id); if (!cur || !cur.gNeed) continue;
       const ext = { ...(cur.ext || {}) };
       const pj = projOf(cur.projectId);
@@ -1589,8 +1595,10 @@ async function gPush() {
       }
       const after = S.items.get(x.id);
       if (after) put({ ...after, gNeed: after.updatedAt > cur.updatedAt ? after.gNeed : false, ext: { ...(after.ext || {}), gcalId: id, gcalCal: cal } }, true, true);
-    }
-    saveLocal(); render();
+    } catch (e) { skip(e, x.title); }
+    S.gBad = bad.length;
+    if (bad.length) setG(`有 ${bad.length} 項寫不進 Google 行事曆，稍後再試：${bad[0]}`);
+    saveLocal(); render(); setSync();
   } catch (e) {
     console.warn('寫入 Google 行事曆失敗', e);
     setG('備份到 Google 行事曆失敗，稍後再試：' + errText(e));
