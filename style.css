@@ -530,3 +530,9 @@ body.dragging .proj .padd{border-color:var(--rule2)}
 .splck[hidden]{display:none}
 @media(max-width:899px){.card .spl{width:36px;height:36px;margin:-6px -6px -6px 0}}
 @media (max-width:899px){#noteEd .acts #nUp{order:-1;flex-basis:100%}#noteEd .acts #nUp:empty{display:none}}
+
+/* 收件匣：拖移大項時，顯示會排到哪裡的線 */
+.grp{position:relative;display:grid;gap:4px;min-width:0}
+.grp.ins-b::before,.grp.ins-a::after{content:"";position:absolute;left:0;right:0;height:3px;border-radius:2px;background:var(--pri);z-index:3;pointer-events:none}
+.grp.ins-b::before{top:-3px}
+.grp.ins-a::after{bottom:-3px}

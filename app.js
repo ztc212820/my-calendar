@@ -326,6 +326,8 @@ function renderDaily() {
   $('daily').classList.toggle('left', left > 0);
   document.body.classList.toggle('rLeft', left > 0);
 }
+// 大項的順序：沒調過的，新的在上面；拖過的記在 rank
+const rankOf = x => x.rank ?? -(x.createdAt || 0);
 function renderInbox(all) {
   renderDaily();
   const undated = all.filter(x => !x.date && !x.done);
@@ -336,9 +338,9 @@ function renderInbox(all) {
     const ids = new Set(inP.map(x => x.id));
     const kidsU = id => inP.filter(x => x.parentId === id).sort((a, b) => (a.date || '9') < (b.date || '9') ? -1 : (a.date || '9') > (b.date || '9') ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
     const tops = inP.filter(x => !x.parentId || !ids.has(x.parentId)).filter(x => !x.date || kidsU(x.id).length)
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      .sort((a, b) => rankOf(a) - rankOf(b));
     const n = inP.filter(x => !x.date && !x.done).length;
-    const body = tops.map(x => {
+    const body = tops.map(x => `<div class="grp" data-g="${esc(x.id)}">${(() => {
       const ks = kidsU(x.id);
       const kc = k => card(k, { showProj: false, inKids: true, showDate: true });
       const head = card(x, { showProj: false, showDate: true, nest: true, split: true });
@@ -347,7 +349,7 @@ function renderInbox(all) {
         return `<div class="sec${l ? ' later' : ''}" data-drop="s" data-k="${esc(x.id)}" data-later="${l ? 1 : ''}"><div class="dvd"><span>${l ? '後做' : '可以先做'}</span>${left ? `<span class="num">${left}</span>` : ''}</div>${g.map(kc).join('') || '<div class="empty">把子工作拖到這裡</div>'}</div>`;
       }).join('')}</div>`;
       return head + (ks.length ? `<div class="kids">${ks.map(kc).join('')}</div>` : '');
-    }).join('');
+    })()}</div>`).join('');
     return `<div class="proj${S.closed.has(p.id) ? ' closed' : ''}${p.id === def ? ' def' : ''}" style="--c:${okColor(p.color)}">
       <h4 data-tog="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}"><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><i></i><span class="pn">${esc(p.name)}</span><span class="n num">${n || ''}</span>${p.id === 'p-todo' ? '' : `<button class="px" data-pdel="${esc(p.id)}" aria-label="隱藏專案「${esc(p.name)}」" title="專案做完了，隱藏起來"><svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M4 20L20 4"/></svg></button>`}</h4>
       <form class="padd" data-padd="${esc(p.id)}" data-drop="p" data-p="${esc(p.id)}" autocomplete="off"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input placeholder="新增到「${esc(p.name)}」" aria-label="新增到${esc(p.name)}" enterkeyhint="done"></form>
@@ -1052,7 +1054,41 @@ function beginDrag(el, x, y) {
   moveDrag(x, y);
   raf = requestAnimationFrame(autoScroll);
 }
-function clearOver() { document.querySelectorAll('.over').forEach(el => { el.classList.remove('over', 'half-a', 'half-b'); el.querySelector('.drophint')?.remove(); }); }
+function clearOver() { document.querySelectorAll('.ins-a,.ins-b').forEach(el => el.classList.remove('ins-a', 'ins-b')); document.querySelectorAll('.over').forEach(el => { el.classList.remove('over', 'half-a', 'half-b'); el.querySelector('.drophint')?.remove(); }); }
+// 收件匣裡拖到兩個大項之間：顯示一條線，放開就排到那裡。回傳 true＝已處理；false＝照舊（放進那個大項底下）
+function insertAt(el, y) {
+  const it = S.items.get(drag.id), zone = el.closest('.zone'), grps = [...zone.querySelectorAll(':scope > .grp')];
+  if (!it || !grps.length) return false;
+  const nestable = !kidsOf(it.id).length;
+  if (el.dataset.drop === 's' && nestable) return false; // 子工作放進「可以先做／後做」
+  const i = grps.findIndex(g => y <= g.getBoundingClientRect().bottom), g = grps[i < 0 ? grps.length - 1 : i];
+  if (g.dataset.g === it.id) return true; // 還在自己身上：放開不動
+  const r = g.getBoundingClientRect(), kids = !!g.querySelector(':scope > .kids');
+  let after = y > r.top + r.height / 2;
+  if (el.dataset.drop === 'k' && nestable) {
+    const c = el.getBoundingClientRect(), f = (y - c.top) / c.height;
+    if (f > .28 && (f < .72 || kids)) return false; // 卡片中間：變成它的子工作
+    after = f >= .72;
+  } else if (it.parentId === g.dataset.g && y <= r.bottom) return true; // 還在自己的大項裡
+  const nx = after ? g.nextElementSibling : g;
+  g.classList.add(after ? 'ins-a' : 'ins-b');
+  if (nx?.dataset.g === it.id || (after ? nx : g.previousElementSibling)?.dataset.g === it.id) return true; // 本來就在這裡
+  drag.target = { type: 'p', p: zone.dataset.p, ord: true, before: nx?.dataset.g || null, ids: grps.map(q => q.dataset.g).filter(q => q !== it.id), own: !!drag.el.closest('#projList') };
+  return true;
+}
+// 排到 before 前面（null＝最後）。兩個號碼之間塞不下時，整個專案重新編號
+function placeRank(n, t) {
+  const L = t.ids.map(q => S.items.get(q)).filter(Boolean), i = t.before ? L.findIndex(q => q.id === t.before) : L.length;
+  const a = L[i - 1] && rankOf(L[i - 1]), b = L[i] && rankOf(L[i]);
+  n.rank = a == null ? (b ?? 0) - 1000 : b == null ? a + 1000 : (a + b) / 2;
+  if (a != null && b != null && !(n.rank > a && n.rank < b)) {
+    const base = rankOf(L[0]); L.splice(i, 0, n);
+    const moved = L.filter(q => q !== n).map(q => ({ ...q }));
+    L.forEach((q, k) => { if (q === n) n.rank = base + k * 1000; else put({ ...q, rank: base + k * 1000 }, true); });
+    return moved;
+  }
+  return [];
+}
 function moveDrag(x, y) {
   drag.x = x; drag.y = y;
   if (narrow() && S.drawer && drag.x0 - x > 40) document.body.classList.add('dwAway'); // 往左拖出來：面板讓開，露出月曆
@@ -1060,6 +1096,7 @@ function moveDrag(x, y) {
   const el = document.elementFromPoint(x, y)?.closest('[data-drop]');
   clearOver(); drag.target = null;
   if (!el) return;
+  if (el.closest('.zone') && insertAt(el, y)) return;
   el.classList.add('over');
   const k = el.dataset.drop;
   if (k === 'h') {
@@ -1118,7 +1155,13 @@ function applyDrop(id, t) {
     n.date = S.view; n.start = fromMin(s); n.end = dur > 0 ? fromMin(Math.min(s + dur, 23 * 60 + 59)) : null;
   } else if (t.type === 'd') { if (n.endDate) n.endDate = shift(n.endDate, Math.round((parseYmd(t.d) - parseYmd(n.date)) / 864e5)); n.date = t.d; }
   else if (t.type === 'allday') { n.date = S.view; n.start = n.end = null; }
+  else if (t.type === 'p' && t.ord && t.own && !it.parentId && projOf(it.projectId).id === t.p) {
+    // 同一個專案裡調整順序：日期和其他都不動
+    const others = placeRank(n, t); put(n);
+    toast('已調整順序', '復原', () => { others.forEach(q => put(q, true)); put(was); }); return;
+  }
   else if (t.type === 'p') {
+    if (t.ord) placeRank(n, t); else n.rank = null;
     if (n.projectId === t.p) { if (!n.parentId) n.date = n.start = n.end = n.endDate = null; n.parentId = null; }
     else {
       // 換專案：日期留著，子工作一起搬
@@ -1143,7 +1186,7 @@ function applyDrop(id, t) {
     put(n); toast(`放到「${par.title}」底下${t.type === 's' ? `的「${t.later ? '後做' : '可以先做'}」` : ''}`, '復原', () => put(was)); return;
   }
   else return render();
-  if (n.date === was.date && n.start === was.start && n.projectId === was.projectId && n.parentId === was.parentId && n.endDate === was.endDate) return render();
+  if (!t.ord && n.date === was.date && n.start === was.start && n.projectId === was.projectId && n.parentId === was.parentId && n.endDate === was.endDate) return render();
   put(n);
   toast(n.projectId !== was.projectId || !n.date ? `移到「${projOf(n.projectId).name}」` : `移到 ${short(n.date)}${n.start ? ' ' + n.start : ''}`, '復原', () => put(was));
 }
