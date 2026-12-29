@@ -9,13 +9,13 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="行事曆">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="manifest" href="manifest.json?v=35">
+<link rel="manifest" href="manifest.json?v=36">
 <link rel="icon" href="icon2-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon2.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&family=Inter:wght@500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=35">
+<link rel="stylesheet" href="style.css?v=36">
 </head>
 <body data-mode="month">
 <header>
@@ -53,7 +53,7 @@
 <main>
   <aside id="inboxPane" aria-label="收件匣">
     <div class="ah"><h2 class="serif">收件匣</h2><button class="sm" id="addProj">＋ 專案</button><button class="ib dwx" id="ibClose" aria-label="收起收件匣"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-    <p class="tip">把待辦拖到月曆上的日期就排好了；拖到另一項上面就變成它的子工作。</p>
+    <p class="tip">把待辦拖到月曆上的日期就排好了。拖到兩項之間會出現一條線，放開就排到那裡；拖到另一項的正中間，就變成它的子工作。</p>
     <div id="daily" aria-label="每天要做"></div>
     <div id="projList"></div>
   </aside>
@@ -152,6 +152,10 @@
     <h3 class="serif" style="margin-top:22px">Google 行事曆同步</h3>
     <p class="tip">行程存在 App 裡，手機和電腦直接同步。新增或修改時會自動抄一份到 Google 行事曆（手機提醒用），除了共用的日曆，在 Google 那邊改的不會回到這裡。</p>
     <div id="gBox"></div>
+    <h3 class="serif" style="margin-top:22px">「記一下」和 LINE 收件</h3>
+    <p class="tip">把記事程式給的收件網址貼在這裡，一台設定好，其他裝置會自動跟著。網址裡有密碼，不要傳給別人。</p>
+    <div class="fld"><span>收件網址</span><input id="mailIn" type="password" autocomplete="off" placeholder="貼上收件網址"></div>
+    <div class="acts"><button class="btn" id="mailSave">儲存</button><span class="gmsg" id="mailMsg" role="status"></span></div>
     <h3 class="serif" style="margin-top:22px">匯入 Google Tasks</h3>
     <ol class="steps">
       <li>到 <a href="https://takeout.google.com/" target="_blank" rel="noopener">takeout.google.com</a>，按「取消全選」，只勾「Tasks」。</li>
@@ -178,7 +182,7 @@
 <div id="toast" hidden role="status"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
 
 <script src="config.js"></script>
-<script src="parser.js?v=35"></script>
-<script src="app.js?v=35"></script>
+<script src="parser.js?v=36"></script>
+<script src="app.js?v=36"></script>
 </body>
 </html>
