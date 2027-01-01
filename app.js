@@ -2265,12 +2265,51 @@ $('nPick').onclick = () => { if (N.ed) shoot(N.ed.id, true); };
 $('nShot').onclick = () => { if (N.ed) shoot(N.ed.id); };
 for (const el of ['nFile', 'nAlbum']) $(el).addEventListener('change', async e => {
   const files = [...e.target.files], id = N.shot; e.target.value = '';
+  await photosInto(id, files);
+});
+async function photosInto(id, files) {
   if (!files.length || !id) return;
   if (N.ed?.id === id) { N.dirty = true; noteEnsure(); }
   if (!S.items.has(id)) return;
   $('nUp').textContent = '照片處理中…';
   await addPhotos(id, files);
+}
+
+// ── 貼上圖片：電腦按 Ctrl+V，手機按「貼上圖片」──
+document.addEventListener('paste', e => {
+  if (!N.ed || !$('phView').hidden) return;
+  const d = e.clipboardData, files = [...(d?.files || [])].filter(f => f.type.startsWith('image/'));
+  if (!files.length) return;
+  // Word、Excel 複製文字時會多附一張圖：游標在文字欄裡就照樣貼文字
+  if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName) && d.getData('text/plain').trim() && d.getData('text/html')) return;
+  e.preventDefault(); photosInto(N.ed.id, files);
 });
+$('nPaste').hidden = !navigator.clipboard?.read;
+$('nPaste').onclick = async () => {
+  const id = N.ed?.id, files = []; if (!id) return;
+  try {
+    for (const it of await navigator.clipboard.read()) { const t = it.types.find(t => t.startsWith('image/')); if (t) files.push(await it.getType(t)); }
+  } catch (e) { console.warn('讀不到剪貼簿', e); toast(e.name === 'NotAllowedError' ? '沒有貼上，要允許讀取剪貼簿才能貼圖片' : '剪貼簿讀不到，再複製一次試試'); return; }
+  if (!files.length) { toast('剪貼簿裡沒有圖片，先複製一張圖片再按'); return; }
+  await photosInto(id, files);
+};
+
+// ── 複製照片：剪貼簿只收 PNG，所以先轉檔。Safari 要在按下的當下就呼叫 write，轉檔用 Promise 交給它 ──
+async function photoPng(id) {
+  const im = new Image(); im.src = await fullUrl(id); await im.decode();
+  const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0);
+  const b = await new Promise(r => c.toBlob(r, 'image/png')); if (!b) throw new Error('照片轉檔失敗，再試一次');
+  return b;
+}
+async function copyPhoto(id) {
+  if (!id) return;
+  if (!navigator.clipboard?.write || !window.ClipboardItem) { toast('這個瀏覽器不支援複製圖片'); return; }
+  let why = null; const png = photoPng(id).catch(e => { why = e; throw e; });
+  png.catch(() => {});
+  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); toast('已複製圖片，可以貼到別的地方'); }
+  catch (e) { console.warn('複製失敗', why || e); toast(!why ? '沒有複製成功，再按一次試試' : why.name === 'TypeError' || why.name === 'TimeoutError' ? '網路不通，稍後再試' : why.message); }
+}
+$('phCopy').onclick = () => copyPhoto(N.view);
 
 // ── 看大圖：點一下放大，再點一下縮回 ──
 async function openPhoto(id) {
@@ -2300,6 +2339,7 @@ $('phDel').onclick = () => {
 addEventListener('keydown', e => {
   if ($('phView').hidden && $('noteEd').hidden) return;
   if (e.key === 'Escape') { $('phView').hidden ? closeNote() : closePhoto(); e.stopImmediatePropagation(); }
+  else if (!$('phView').hidden && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'c') { if (!e.repeat) copyPhoto(N.view); e.preventDefault(); e.stopImmediatePropagation(); }
   else if (!$('phView').hidden && /^Arrow(Left|Right)$/.test(e.key)) { stepPhoto(e.key === 'ArrowLeft' ? -1 : 1); e.stopImmediatePropagation(); }
   else if (/^Arrow/.test(e.key)) e.stopImmediatePropagation(); // 編輯筆記時不要翻月曆
 }, true);
